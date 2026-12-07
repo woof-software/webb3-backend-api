@@ -72,10 +72,7 @@ or `Error: Not a valid resource API`.
 Outside the registry, a request a node provider did not serve is a `503`
 with the code `UPSTREAM_UNAVAILABLE`: the node provider proxy failed it or
 could not be reached, or answered a call with an error that is not a revert,
-such as a rate limit. A range of logs the node refuses, as a provider refuses
-one whose logs do not fit a single answer, is first read again in halves, and
-fails the request only when the node refuses it down to a single block or
-refuses it too often. It can succeed later — after the seconds `Retry-After`
+such as a rate limit. It can succeed later — after the seconds `Retry-After`
 names, when the proxy said, which a browser can read. A call the contract
 reverted is its answer instead: a price read reports it as a
 [status](#market-status), and any other call that reverts fails the request
@@ -89,12 +86,6 @@ an upstream API such as Tally answered: that is in the log, under the
 envelope: the market, governance and account endpoints still answer it with
 a `400` and a short message — a line of plain text, or `{"error": "…"}`
 from some market endpoints.
-
-The market, account and governance endpoints and `/legacy/mainnet/ctokens`
-send what they answer in JSON — their data, the envelope, and the
-`{"error": "…"}` of some market endpoints — as
-`application/json; charset=utf-8`, like the registry. Only their `400` lines
-of plain text are sent as `text/plain;charset=UTF-8`.
 
 ## Market status
 
@@ -837,72 +828,57 @@ $ curl 'localhost:8787/legacy/mainnet/ctokens'
 ## `/legacy/mainnet/gas-price`
 ### description:
 
-Retired. It served gas prices to the V2 app. Every `GET` is answered with
-`410` and the code `GONE`, in the [envelope](#errors), with the header
-`Deprecation: @1793923200`: the instant the route was deprecated,
-2026-11-06T00:00:00Z, in seconds since the epoch, as RFC 9745 writes it.
+Retreive gas prices for Ethereum mainnet.
 
 ```sh
 $ curl 'localhost:8787/legacy/mainnet/gas-price'
 ```
 ```json
-{ "error": { "code": "GONE", "message": "/legacy/mainnet/gas-price is retired", "requestId": "4f6c1a2e-…" } }
+{
+   "fastest":{
+      "value":"23000000000"
+   },
+   "fast":{
+      "value":"23000000000"
+   },
+   "average":{
+      "value":"23000000000"
+   },
+   "safe_low":{
+      "value":"23000000000"
+   }
+}
 ```
-
-## `/account/{address}/rewards`
-### description:
-
-Retrieves the rewards an account is owed, and its balances, on each market
-whose rewards the active registry version says it can claim.
-
-`{address}` is `0x`, with a lowercase `x`, followed by 40 hexadecimal digits
-whose letters may be in either case; the checksum is not checked. Anything
-else, `0X…` included, is a `400` with the text
-`Error: Bad account address: …` and the value as sent, in plain text,
-answered before anything is read. The account is used in lowercase, so every
-casing of an address shares one set of cached entries.
 
 ## `/account/{account_address}/transaction_history`
 ### description:
 
 Retrieves comet transaction history for a given account address.
 
-`{account_address}` is `0x`, with a lowercase `x`, followed by 40 hexadecimal
-digits whose letters may be in either case; the checksum is not checked.
-Anything else, `0X…` included, is a `400` with the text
-`Error: Bad account address: …` and the value as sent, in plain text,
-answered before anything is read. The account is used in lowercase, so every
-casing of an address shares one set of cached entries.
-
 Query parameters:
 - `limit` (optional): number of max items to retrieve. Default and max is 15.
-- `markets[]` (optional): array of markets filter to be included in the response. Default is every market whose history the active version serves. A market of a testnet is refused with `TESTNET_NOT_SERVED` ([The market registry](#the-market-registry)), one whose address is not `0x` followed by 40 hexadecimal digits with a `400`, `Invalid address …`, and one whose history the active version does not serve with a `400`, `Invalid market address …`. (e.g. filter only Ethereum cUSDCv3 market `markets[]=1_0xc3d688B66703497DAA19211EEdff47f25384cdc3`)
+- `markets[]` (optional): array of markets filter to be included in the response. Default is every market whose history the active version serves. A market of a testnet is refused with `TESTNET_NOT_SERVED` ([The market registry](#the-market-registry)), and one whose history the active version does not serve with a `400`, `Invalid market address …`. (e.g. filter only Ethereum cUSDCv3 market `markets[]=1_0xc3d688B66703497DAA19211EEdff47f25384cdc3`)
 - `actions[]` (optional): array of actions to filter transactions by. Default is all actions. (e.g. filter only borrow actions `actions[]=Borrow`)
 - `cursor` (optional): The first response (with no cursor parameter) will return with a cursor value, to pass that cursor value will allow request to get more transaction history further in the past.
-- `initiated_by[]` (optional): `me`, `other` or `me,other`, described below.
 
 A cursor holds a position in the logs of every market whose history its
 version serves, whatever `markets[]` keeps. Markets that share a rewards
 contract are read together, in ranges of blocks counted from the earliest
-creation block among them: 1,000,000 blocks on Ethereum and Optimism,
-2,000,000 on Polygon, and 10,000,000 on Arbitrum and Base, the networks whose
-history is served. A cursor holds those sizes. It stays valid across registry
-versions that read the same markets from the same blocks — a rollback, a new
-import of the same source, a market given a new label — and each page names
-the version that answered it. A version that reads other markets ends it, and
-so does one that counts their ranges from another block, as a corrected
-creation block can; every version ends a cursor issued before the registry,
-whatever that one reads. A cursor that holds other sizes, or none, is ended
-by every version, its own included, so every cursor issued before ranges were
-sized by time is ended once. The request answers `409`, and the client
-restarts pagination without a cursor. `markets[]` is checked first as far as
-it can be without the registry, so a testnet market is refused as above,
-cursor or not. The cursor is then judged before the filter's markets are
-resolved against the active version: a version that no longer serves the
-history of a market the filter names ends the cursor with this `409` too, and
-the first page of the new pagination refuses that market.
-`cursorRegistryVersionId` names the version the cursor was issued against,
-and is `null` for a cursor issued before the registry:
+creation block among them. A cursor stays valid across registry versions that
+read the same markets from the same blocks — a rollback, a new import of the
+same source, a market given a new label — and each page names the version
+that answered it. A version that reads other markets ends it, and so does one
+that counts their ranges from another block, as a corrected creation block
+can; every version ends a cursor issued before the registry, whatever that
+one reads. The request answers `409`, and the client restarts pagination
+without a cursor. `markets[]` is checked first as far as it can be without
+the registry, so a testnet market is refused as above, cursor or not. The
+cursor is then judged before the filter's markets are resolved against the
+active version: a version that no longer serves the history of a market the
+filter names ends the cursor with this `409` too, and the first page of the
+new pagination refuses that market. `cursorRegistryVersionId` names the
+version the cursor was issued against, and is `null` for a cursor issued
+before the registry:
 
 ```json
 {
@@ -918,54 +894,8 @@ and is `null` for a cursor issued before the registry:
 }
 ```
 
-A cursor lasts 30 days from the page that handed it out. A value of the form
-this API hands cursors out in, 64 lowercase hexadecimal digits, that it no
-longer holds — a cursor that has expired, or one never handed out, which it
-cannot tell apart — is a `409` with the code `CURSOR_EXPIRED`, and the client
-restarts pagination without a cursor, as above:
-
-```json
-{
-  "error": {
-    "code": "CURSOR_EXPIRED",
-    "message": "the cursor has expired or was never issued; restart pagination without a cursor",
-    "requestId": "4f6c1a2e-..."
-  }
-}
-```
-
-A value of any other form is not a cursor, and is a `400` with the text
+A value that is not a cursor this API handed out is a `400` with the text
 `Cursor is invalid`.
-
-`limit` is a number of items of 1 or more, in decimal digits alone, and is 15
-when it is left out. A larger value is read as 15, so `limit=30`, as in the
-example below, answers pages of up to 15 items. Any other value — `0`, a
-negative number, a fraction such as `1.5`, a sign, a space, an exponent,
-hexadecimal or other text, or an empty `limit=` — is a `400` with the text
-`Invalid limit …` and the value as sent, in plain text, answered before
-anything is read.
-
-A page reads a bounded number of ranges of blocks and enriches a bounded
-number of items, so it can hold fewer items than `limit`, or none, while
-`done` is `false`: ask again with its `cursor` until `done` is `true`. Only
-then has the history of every market `markets[]` keeps been read back to its
-creation block.
-Items come newest first across networks. When a page spends its budget before
-every network has been read back to its next item, the items it has read are
-answered first, and a later page can hold an item newer than some that were
-answered before it.
-
-`initiated_by[]` (optional) keeps the items the account initiated, with
-`me`, or those another address initiated, with `other`; `me,other`, like
-leaving it out, keeps both. An item's initiator, its `initiated_by`, is the
-address that sent its transaction, unless every action in it went through the
-account's DeFi Saver proxy, or through a Compound migrator, which is then the
-initiator. `me` is the account itself, so `other` keeps the items of its DeFi
-Saver proxy and of a migrator too. The account and the initiator are compared
-whatever their casing, so a checksummed, a lowercase and an uppercase path
-keep the same items. Both `initiated_by[]` and `actions[]` drop items a page
-has already enriched, so a filter that keeps few items makes short and empty
-pages, while `done` is `false`, more common.
 
 ```sh
 $ curl 'localhost:8787/account/0xcfc50541c3dEaf725ce738EF87Ace2Ad778Ba0C5/transaction_history?limit=30&actions[]=Borrow&markets[]=1_0xc3d688B66703497DAA19211EEdff47f25384cdc3'
@@ -1040,16 +970,6 @@ $ curl 'localhost:8787/account/0xcfc50541c3dEaf725ce738EF87Ace2Ad778Ba0C5/transa
 }
 ```
 
-`markets[]`, `actions[]` and `initiated_by[]` each take one value or more,
-with the parameter repeated, as in `actions[]=Borrow&actions[]=Supply`,
-separated by commas, as in `actions[]=Borrow,Supply`, or both. Spaces around
-a value and empty values are left out, and a value named more than once
-counts once. `actions[]` takes `Claim`, `Repay`, `Supply`, `Borrow`,
-`Seized`, `Transfer`, `Withdraw` and `Refund`, and `initiated_by[]` takes
-`me` and `other`, both in any case; any other value is a `400` that names
-it, `Invalid action …` or `Invalid initiated by …`. Every market of
-`markets[]` is checked as above.
-
 # Registry v1
 
 Everything under `/registry/v1` is answered by the registry, including its
@@ -1064,8 +984,7 @@ errors, which use the [envelope](#errors) every endpoint uses:
 `CONFLICT` (409), `PAYLOAD_TOO_LARGE` (413), `UNPROCESSABLE` (422),
 `RATE_LIMITED` (429), `REGISTRY_NOT_ACTIVE` (503), `UPSTREAM_UNAVAILABLE` (503)
 and `INTERNAL` (500); the market endpoints add `REWARDS_NOT_AVAILABLE` (404),
-`REGISTRY_VERSION_CHANGED` (409), `CURSOR_EXPIRED` (409) and
-`TESTNET_NOT_SERVED` (400), described
+`REGISTRY_VERSION_CHANGED` (409) and `TESTNET_NOT_SERVED` (400), described
 with them. A failure the registry names more precisely — an import, a chain
 read, an overlay, a move of the active version — carries its own code in
 `details.code`, such as `SYNC_ALREADY_RUNNING`, `OVERLAY_FEED_UNREADABLE` or
@@ -1073,7 +992,10 @@ read, an overlay, a move of the active version — carries its own code in
 `details.code` for those. Besides
 `REGISTRY_NOT_ACTIVE`, only a source or a node provider that did not answer,
 and a database that could not be reached, are a `503`, here as on every
-endpoint ([Errors](#errors)): those are the answers worth trying again.
+endpoint ([Errors](#errors)): those are the answers
+worth trying again, but for a move or an approval, which may have been made
+all the same: `GET …/versions/{version_id}` lists it if it was, and is
+where to look before sending it again.
 
 Public reads are cacheable and carry `ETag`, `X-Registry-Version` and
 `X-Registry-Checksum`, which a browser can read, and answer `304` to an
@@ -1105,7 +1027,11 @@ so that one resource has one URL.
 Administrative routes require `Authorization: Bearer <token>` — a `401` names
 the scheme in `WWW-Authenticate` — and answer no CORS headers at all. The
 scheme is read in any case, and one space or more may follow it; a header
-with anything after the token is answered as one without a token.
+with anything after the token is answered as one without a token. The
+examples below show each request alone: send a token to a deployed
+environment as [REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#before-you-start)
+does, behind its check of how Cloudflare routes the address, in the same
+command.
 
 They take requests over `https` only. A request under `/registry/v1/admin`
 that comes over plain `http` — a preflight, or a path no route takes, among
@@ -1177,10 +1103,17 @@ no other token.
   `details` carries as `role` and `requiredRole`. A method the path does not
   take is still `405`, whatever the role.
 - An environment that lists no token — no list, a blank one, or `[]` — or
-  whose list the worker cannot read, answers every administrative request
-  `403 FORBIDDEN`, whatever it carries, and asks for no token: a malformed
-  list refuses every token, those of its well-formed entries too. The
-  message says which: the API is not configured, or
+  whose list the worker cannot read, such as one with an entry that names a
+  field twice, or two tokens of one name that both last more than 31 days by
+  the worker's clock, which a rotation would leave taken for good, answers
+  `403 FORBIDDEN` to every administrative request that reaches its token
+  check, whatever it carries, and asks for no token: a malformed list refuses
+  every token, those of its well-formed entries too. Step 4 of the runbook's
+  "The admin tokens" holds a rotation to 30 days before it puts a list, a day
+  short of it, for the clocks.
+  The address limit below comes first, so a request past it is `429` all the
+  same, and a path no route takes is `404`. The message says which: the API
+  is not configured, or
   `COMET_REGISTRY_ADMIN_TOKENS is malformed`, for which the worker's log line
   `registry route refused`, under the answer's `requestId`, names the entry
   and what is wrong with it.
@@ -1238,15 +1171,16 @@ activation or a rollback that answers `changed: true` — is announced to the
 webhook the environment sets in the secret `COMET_REGISTRY_WEBHOOK_URL`, a
 Slack incoming webhook
 ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#announcing-changes)), and so is
-every approval, as it is given: the channel hears of a change while it can
-still be stopped. Nothing else is: not a move that changed nothing or was
-refused, nor a refused approval, an import, a validation, a cancel or an
-overlay write, whose changes the approval and the move that switches them on
-report. Once the move or the approval has committed, the worker posts:
+every approval, once it is given, so the channel most often hears of a change
+before it goes live: nothing holds the activation back until it has. Nothing
+else is: not a move that changed nothing or was refused, nor a refused
+approval, an import, a validation, a cancel or an overlay write, whose
+changes the approval and the move that switches them on report. Once the
+move or the approval has committed, the worker posts:
 
 ```json
 {
-  "text": "[production] alice activated registry version c0d77dad-… (commit a34d9b5), replacing d9698ddd-…, approved by bob. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
+  "text": "[production] alice activated registry version c0d77dad-… (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
   "unfurl_links": false,
   "unfurl_media": false,
   "registryEvent": {
@@ -1268,20 +1202,21 @@ report. Once the move or the approval has committed, the worker posts:
 ```
 
 - `text` is what Slack shows, on one line: who switched which version on,
-  in place of which, who approved it, how many markets and networks that
-  added, removed or changed, and last, why. A rollback reads `… rolled the
-  registry back to version <id> (commit …) from <id>. …`, a move made while
-  nothing was on says `with no version on before`, and an approval reads
-  `… bob approved registry version <id> (commit …) until <expiresAt>,
-  against <id>. …` — or `with no version on` — with what switching the
-  version on would change. `What changed could not be read.` stands in for
-  the counts when they could not be read. `&`, `<` and `>` are escaped as
-  Slack asks, and every run of line breaks or other control characters in a
-  value is one space, so a reason cannot use Slack's markup to mention
-  anyone (`<!channel>`) or to show a link under a name of its own, nor write
-  a line of its own; and as it comes last, nothing it says stands before the
-  counts. `unfurl_links` and `unfurl_media` keep Slack from previewing a
-  link a reason quotes.
+  when (`at`), in place of which, who approved it, how many markets and
+  networks that added, removed or changed, and last, why. A rollback reads
+  `… rolled the registry back to version <id> (commit …) at <at> from
+  <id>. …`, a move made while nothing was on says `with no version on
+  before`, and an approval reads `… bob approved registry version <id>
+  (commit …) at <at> until <expiresAt>, against <id>. …` — or `with no
+  version on` — with what switching the version on would change.
+  `What changed could not be read.` stands in for the counts when they
+  could not be read. `&`, `<` and `>` are escaped as Slack asks, and every
+  run of line breaks or other control characters in a value is one space,
+  so a reason cannot use Slack's markup to mention anyone (`<!channel>`) or
+  to show a link under a name of its own, nor write a line of its own; and
+  as it comes last, nothing it says stands before the counts.
+  `unfurl_links` and `unfurl_media` keep Slack from previewing a link a
+  reason quotes.
 - `registryEvent` is for a receiver that acts on the message, with every
   value as it is recorded, unescaped: `kind` (`activate`, `rollback` or
   `approve`), `environment`, `at` (when the move was made, or the approval
@@ -1294,21 +1229,35 @@ report. Once the move or the approval has committed, the worker posts:
   the one given, as `id`, `actor`, `createdAt` and `expiresAt`; `null` for a
   rollback), and `changes`: the chain ids of the networks and the
   `chainId/deploymentKey` of the markets the move added, removed or changed —
-  or that switching the approved version on would — as
-  `GET …/versions/{version_id}/changes` compares the same two versions and
-  tells how each changed, and under `markets.unserved` the markets the
-  version replaced served and the one switched on does not. `changes` is
-  `null` when it could not be read.
+  or that switching the approved version on would — between
+  `previousVersion` and `version`, as recorded with the move or the
+  approval, and under `markets.unserved` the markets the version replaced
+  served and the one switched on does not.
+  `GET …/versions/{version_id}/changes` tells how each changed, but compares
+  the version with the one on when it is read: the same two versions while
+  `previousVersion` is still on, as for an approval not yet used, and no
+  longer once the move has switched `version` on. `changes` is `null` when
+  it could not be read.
 
 It is best effort. The message is sent once, and the command does not wait
-for it: nothing about it fails or delays the command. A message the webhook
+for it: nothing about it fails or delays the command. Each is sent as soon
+as its move or approval has been read, with what it changes, so messages go
+in no promised order: an activation made moments after the approval it uses
+can be announced first. Each says when its move was made, or its approval
+given, for a reader to place one that came late. A message the webhook
 has not answered in 5 seconds is given up rather than sent again, since a
-message sent again could arrive twice. The record of what was approved and
+message sent again could arrive twice. A redirect is never followed: the
+message goes to the webhook's URL alone, and one answered with a `3xx` is
+given up as one refused is. The record of what was approved and
 switched on is the audit (`GET …/versions/{version_id}`); a message given up
-is logged as `registry notification failed`, never with the webhook's URL,
-and `GET …/status` raises `notification-failing` until a later one is sent.
-A `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL is sent nothing,
-and the status names it under `configuration-invalid`.
+is logged as `registry notification failed`, by the move or the approval and
+the version it names, with why, never with the webhook's URL. A move or an
+approval is handed over to be announced once its write has answered: one
+whose command failed is not announced, even one the database made but
+whose answer it lost, which the version's detail lists. A
+`COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or that carries a
+username or a password, is sent nothing, and the status names it under
+`configuration-invalid`.
 
 ## `/registry/v1/active`
 ### description:
@@ -1507,9 +1456,9 @@ fault, whose `lastError` is `an unexpected error interrupted the import`.
 ### description:
 
 Whether the registry is healthy, in one answer: the active version, who
-switched it on (`active.activatedBy`) and who approved that
-(`active.approvedBy`, `null` for a rollback, and for a move made before
-approvals existed), whether its bytes are cached (`cache.snapshotCached`) and the
+switched it on (`active.activatedBy`, by the move the database recorded last
+onto it) and who approved that (`active.approvedBy`, `null` for a rollback,
+and for a move made before approvals existed), whether its bytes are cached (`cache.snapshotCached`) and the
 cache could be read at all (`cache.readable`), when the source was last
 checked, the last import run, the candidates still open, the registry
 settings the environment sets to something they do not take
@@ -1556,23 +1505,16 @@ another version was on.
 
 `notifications` says whether moves and approvals are announced: `webhook` is
 `off` when `COMET_REGISTRY_WEBHOOK_URL` is not set, `on` when it is, and
-`invalid` when it is set to something that is not an `https` URL — never the
-URL itself.
-`failure` is the last move or approval whose message was given up, while
-`webhook` is `on` and until a later message is sent: when (`at`), the move
-(`activationId`) or the approval (`approvalId`), the other `null`, its `kind`
-(`activate`, `rollback` or `approve`) and the version it named (`versionId`),
-both `null` when the message failed before the move or the approval was read
-— the database did not answer, none has that id, or the worker met a fault —
-what the webhook answered (`status`, `null` when it did not answer), and
-`reason`.
+`invalid` when it is set to something that is not an `https` URL, or to one
+with a username or a password in it — never the URL itself. A message given
+up is the log's to say, as `registry notification failed`.
 
 `alerts` is that state reduced to the conditions worth acting on, so a monitor
 can check that it is empty without knowing the registry's rules:
 
 | Alert | Means |
 |---|---|
-| `configuration-invalid` | a registry setting is set to something it does not take — a number that is not a whole number in its range (`COMET_REGISTRY_APPROVAL_TTL_S` is one from 1 to 604800, a week), a repository or ref that names no source, or a `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place, an approval given meanwhile lasts the default day, and nothing is announced to a webhook that is not one |
+| `configuration-invalid` | a registry setting is set to something it does not take — a number that is not a whole number in its range (`COMET_REGISTRY_APPROVAL_TTL_S` is one from 1 to 604800, a week), a repository or ref that names no source, or a `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or carries a username or a password; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place, an approval given meanwhile lasts the default day, and nothing is announced to a webhook that is not one |
 | `no-active-version` | nothing is activated, so every market route answers `503` |
 | `candidate-awaiting-review` | a draft is held for review and no import is running: somebody has to review it and validate it, or discard it |
 | `candidate-awaiting-activation` | a version newer than any ever switched on validated, and is waiting to be — what the scheduled import produces for a new commit; `candidates.validated` lists it. It holds until a version at least that new is switched on |
@@ -1586,14 +1528,13 @@ can check that it is empty without knowing the registry's rules:
 | `sync-overdue` | the source has not been checked for more than twice the configured interval, or never: a fresh environment raises it beside `no-active-version` until its first import records a check, from the hourly job or `POST /registry/v1/admin/sync` |
 | `snapshot-not-cached` | the active version's bytes are not in the cache, so every cold isolate hydrates it from D1 again |
 | `cache-unreadable` | the KV namespace did not answer at all: there is no cache, and no fallback if the database fails next |
-| `notification-failing` | a move went live, or an approval was given, and its message was given up — the webhook refused it, most often because it was revoked, or did not answer within 5 seconds — so the channel was not told; `notifications.failure` names the move or the approval. It holds, while `notifications.webhook` is `on`, until a later message is sent |
 
 ```sh
-$ curl -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
+$ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
 ```
 ```json
 {
-  "environment": "stage",
+  "environment": "production",
   "checkedAt": "2026-09-23T09:12:41.004Z",
   "configuration": { "invalid": [] },
   "active": {
@@ -1627,7 +1568,7 @@ $ curl -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
     "drifts": [],
     "unreadable": []
   },
-  "notifications": { "webhook": "on", "failure": null },
+  "notifications": { "webhook": "on" },
   "alerts": []
 }
 ```
@@ -1744,7 +1685,7 @@ closed this way: reviews do not carry across commits, so such a draft stays
 open until it is validated.
 
 ```sh
-$ curl -s "$API/registry/v1/admin/versions?status=importing" -H "Authorization: Bearer $TOKEN" | jq
+$ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Authorization: Bearer $TOKEN" | jq
 ```
 ```json
 {
@@ -1773,7 +1714,8 @@ $ curl -s "$API/registry/v1/admin/versions?status=importing" -H "Authorization: 
 A version with its validation summary, activation history and approvals.
 
 `activations` lists every move that switched the version on or off, newest
-first, and names both versions of each: `targetVersionId` is the one the move
+first in the order the database recorded them, which their `createdAt`
+instants need not follow, and names both versions of each: `targetVersionId` is the one the move
 switched on, and `previousVersionId` the one it switched off — `null` when
 nothing was on before. A record whose `previousVersionId` is this version is
 the move that switched it off. `approvalId` is the approval an activation
@@ -1848,21 +1790,29 @@ each with its reason, are the approval and the activation.
 ### description:
 
 Approves a validated version, so that an admin of another name may switch it
-on. Requires a `reason`, stored with the approval, and
-`expectedActiveVersionId`: the version on that the approver read the changes
-against (`GET …/versions/{version_id}/changes`), or `null` when nothing is
-on. An approval is of the version — whose bytes no longer change once it is
-validated, so it covers exactly what goes live — against that version, and
-is given only while it is on: one decided against a version somebody has
-replaced since is refused, rather than given for a change nobody read. It
-lets an activation through only while that version is on.
+on. Requires a `reason`, stored with the approval, and what the approver read
+in the version's changes (`GET …/versions/{version_id}/changes`):
+`expectedActiveVersionId`, the version on they were read against —
+`comparedWith` there, `null` when nothing is on — and
+`expectedSnapshotChecksum`, the snapshot they were of — `snapshotChecksum`
+there. An approval is of that snapshot, whose bytes no longer change once the
+version is validated, so it covers exactly what goes live, against that
+version, and is given only while both hold: one of changes read while the
+version still imported, which name no snapshot, or decided against a version
+somebody has replaced since, is refused, rather than given for a change
+nobody read. It lets an activation through only while that version is on.
 
 ```json
-{ "reason": "read the changes: one market added", "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414" }
+{
+  "reason": "read the changes: one market added",
+  "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+  "expectedSnapshotChecksum": "1bd74ebe5f0d8a2c7c3e6b9f4a1d2e8c0b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e"
+}
 ```
 
 It answers `200` with the approval, as `GET …/versions/{version_id}` lists
-it under `approvals`:
+it under `approvals`, `usable` included, which is read as the approval is
+written:
 
 ```json
 {
@@ -1884,20 +1834,36 @@ it under `approvals`:
 An approval is in force for `COMET_REGISTRY_APPROVAL_TTL_S` after it is given
 — a day unless the environment sets otherwise, and a week at most — an expiry
 stored with it, so changing the setting changes no approval already given.
-It lets one activation through. It no longer counts once it has expired,
-once an activation has used it, or once any move has switched its version on
-after it was given: switching a version on again after a rollback needs a
-new approval. It cannot be withdrawn: one given by mistake, or by a token
-that turns out to have leaked, stays usable by any other admin until it
-expires, is used, or another version goes on.
+Whether it is still in force is judged by the database's clock as well,
+wherever it is read: by an activation, by the status and by a version's
+detail (`usable`). It lets one activation through. It no longer counts once
+it has expired, once an activation has used it, or once a move recorded
+after it has switched its version on, in the order the database recorded
+them, whatever instants the moves carry: switching a version on again after
+a rollback needs a new approval. It is usable only while the version it was
+given against is on: another version going on suspends it, and a move back
+to that version, a rollback among them, makes it usable again. It cannot be
+withdrawn: one given by mistake, or by a token that turns out to have
+leaked, stays usable by any other admin until it expires, is used, or a move
+switches its version on.
 
 Every request records an approval of its own, and each is announced to the
-environment's webhook, as [Registry v1](#registry-v1) describes. A version
-that does not exist is `404`; a version that is not validated, the version
-that is on — which is no change to approve — and an `expectedActiveVersionId`
-that is no longer what is on are `409` with `details.code`
-`CANDIDATE_STATE_CONFLICT`; a body without a `reason` or without
-`expectedActiveVersionId`, or with another property, is `400`.
+environment's webhook, as [Registry v1](#registry-v1) describes, once its
+write has answered. One answered `503` or `500` may have been given all the
+same, and is then not announced; one not answered at all may have been
+given, and announced or not. `GET …/versions/{version_id}` lists it under
+`approvals` if it was given. Look there before asking again, since an
+approval asked again is another one, and one asked again after its version
+has been switched on since is usable where the first would have been
+overtaken. A version that does not exist is `404`; a
+version that is not validated, the version that is on — which is no change
+to approve — an `expectedSnapshotChecksum` that is not the version's and an
+`expectedActiveVersionId` that is no longer what is on are `409` with
+`details.code` `CANDIDATE_STATE_CONFLICT`; a body without a `reason`,
+`expectedActiveVersionId` or `expectedSnapshotChecksum`, with an
+`expectedSnapshotChecksum` that is not 64 lowercase hex characters — `null`,
+which the changes of a version not yet validated carry, among them — or with
+another property, is `400`.
 
 ## `POST /registry/v1/admin/versions/{version_id}/activate`
 ### description:
@@ -1909,20 +1875,28 @@ needs no approval.
 
 The activation uses the newest approval of the version that is in force, was
 given by another name than the activating token's, was given while the
-version now on was on, and has not been used, or overtaken by a move that
-switched the version on after it was given. Without one it is refused with
-`409` and `details.code` `APPROVAL_REQUIRED`, and nothing moves. The first
-activation of an environment needs an approval too, given while nothing was
-on.
+version now on was on, and has not been used, or overtaken by a move
+recorded after it that switched the version on. Without one it is refused
+with `409` and `details.code` `APPROVAL_REQUIRED`, and nothing moves. The
+database checks the approval again as it records the activation, its expiry
+by its own clock, so one that expires between the worker's check and the
+write refuses the activation the same way. The first activation of an
+environment needs an approval too, given while nothing was on.
 
 `expectedActiveVersionId` — [optional] — the version the move is decided
 against, or `null` when nothing is on yet. When it is no longer the version
 that is on, the move is refused with `409` naming the one that is, instead of
 silently undoing a move somebody else made in the meantime. A move whose
-target is already on changes nothing, whatever it expected. A move made by
-somebody else between the activation's reading of what is on and its write is
-refused the same way, `409` with `details.code` `CANDIDATE_STATE_CONFLICT`,
-and records nothing: read the status and decide again.
+target is already on changes nothing, whatever it expected. A move is
+decided against the version on and the moves recorded so far, and is
+written only while no other move has been recorded since: one made by
+somebody else between the activation's reading of what is on and its write
+refuses it the same way, `409` with `details.code`
+`CANDIDATE_STATE_CONFLICT`, and nothing is recorded, even when the moves in
+between bring the same version back; read the status and decide again. When
+they leave the activation's own target on, it changes nothing instead, as
+one sent a moment later would: `changed: false`. A move is recorded with the
+instant it was decided at.
 
 ```json
 { "reason": "switch on the new commit", "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414" }
@@ -1946,15 +1920,23 @@ and `approvalId` null.
 
 A move that changed something is announced to the environment's webhook
 once it has committed, as [Registry v1](#registry-v1) describes; the answer
-does not wait for it. One that changed nothing is not.
+does not wait for it. One that changed nothing is not. A move answered
+`503` or `500` may have been made all the same, and is then not announced;
+one not answered at all may have been made, and announced or not.
+`GET …/versions/{version_id}` lists it under `activations` if it was made.
+Look there before sending a move again: sent again while its target
+is on, it changes nothing and answers `"changed": false`, which is not
+announced, whoever's move switched the target on; but once another move has
+switched the target off, the same request is a move of its own, decided,
+made and announced as any other.
 
 From an environment's first approval on, the database refuses an activation
 without an approval it may use, a rollback the rule below does not allow,
 and a move of the active version no activation records, whoever writes it
-(migration `0011`). Before that first approval only the worker holds the
-rule, and the release before approvals keeps working: it is what is live
-while the migration is applied. Someone who can write to the database
-directly can still go around the rule, as around every other.
+(migrations `0011` and `0012`). Before that first approval only the worker
+holds the rule, and the release before approvals keeps working: it is what
+is live while the migrations are applied. Someone who can write to the
+database directly can still go around the rule, as around every other.
 
 ## `POST /registry/v1/admin/versions/{version_id}/rollback`
 ### description:
@@ -1977,7 +1959,9 @@ never on, one newer than the version on, any rollback while nothing is on,
 and any from a version an activation switched on in place of a newer one.
 Such a version is switched on with an activation, once another admin has
 approved it. A rollback to the version on changes nothing, as an activation
-of it does. Its answer's `approvalId` is `null`.
+of it does. Its answer's `approvalId` is `null`. Moves recorded between its
+reading and its write refuse it as they refuse an activation, even when they
+bring the version on back.
 
 ## `PUT /registry/v1/admin/versions/{version_id}/networks/{chain_id}/overlay`
 ### description:
@@ -2245,7 +2229,14 @@ It answers for a candidate that is still importing as well, because that is
 when a market the source has added is described: such a market is listed
 under `markets.added` whole, with everything its import read from the source
 and the chain, and `reviewed: false` until someone describes it. With no
-version on, `comparedWith` is `null` and everything is added.
+version on, `comparedWith` is `null` and everything is added. A network the
+version adds is listed under `networks.added` whole but for its markets,
+which `markets.added` lists, as `{ "chainId": …, "network": { … } }`: its
+name, presentation and price exceptions are as much what an approval covers
+as its markets are.
+`snapshotChecksum` is the checksum of the snapshot these changes are of,
+which a version has once it is validated and `null` before: what an approval
+of them names (`expectedSnapshotChecksum`).
 
 `markets.removed` lists the keys the version no longer has; `markets.unserved`
 says what users of the version on lose. It names every Comet the version on
@@ -2268,6 +2259,7 @@ source adds reads as a longer list and one more entry.
 {
   "versionId": "0b7c2e7a-1d5e-4f39-8c55-6f7b1c4f2a10",
   "status": "importing",
+  "snapshotChecksum": null,
   "comparedWith": "d9698ddd-ab86-46bc-a412-c71df7d20414",
   "networks": { "added": [], "removed": [], "changed": [] },
   "markets": {

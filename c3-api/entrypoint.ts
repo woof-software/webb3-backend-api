@@ -60,6 +60,7 @@ interface Env extends Flags.Env, ServiceBindings {
    */
   MEMORY_CACHE_SEED: string,
   TALLY_API_KEY: string,
+  BLOCK_NATIVE_API_KEY?: string,
   V3_API_HOST: string,
   NODE_PROXY_HOST: string,
   NODE_PROXY_KEY: string,
@@ -101,8 +102,6 @@ interface Env extends Flags.Env, ServiceBindings {
   // quota configuration
   QUOTA_SUBREQUESTS?: number;
   QUOTA_CACHE_OPERATIONS?: number;
-  // the ranges of logs one page of transaction history reads, at most and by default 200 (src/transaction-history-handler)
-  TRANSACTION_HISTORY_RANGES_PER_PAGE?: string;
 }
 
 export { Env, ServiceBindings };
@@ -218,11 +217,7 @@ export default {
     const response = await route(
       request,
       { ...context, requestId },
-      Evaluator.preInstantiate(quota, {
-        ...context,
-        // the computation cache's writes to KV, which would otherwise end with the answer
-        defer: task => execution?.waitUntil(task),
-      }, computations),
+      Evaluator.preInstantiate(quota, context, computations),
     );
     return secured(response, corsHeaders('legacy'));
   },

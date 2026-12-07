@@ -2,8 +2,12 @@
 # uncomment only the values you set: a value here overrides wrangler.toml
 # [vars], and an empty value overrides it with an empty string.
 #
-# Deployed environments do not define these in wrangler.toml; set them with:
-#   npx wrangler secret put <NAME> --env <environment>
+# Deployed environments do not define these in wrangler.toml; set them from
+# c3-api, with the account check of "Before you start" in REGISTRY_RUNBOOK.md
+# first:
+#   npx tsc -p tsconfig.scripts.json && ENVIRONMENT=<environment> node dist/scripts/environment-address.js > /dev/null \
+#     && npx wrangler kv key list --binding kv_mainnet --env <environment> --remote --prefix account-check > /dev/null \
+#     && npx wrangler secret put <NAME> --env <environment>
 
 # Tally API key for the governance routes
 # TALLY_API_KEY=
@@ -18,6 +22,9 @@
 
 # Public host of this API
 # V3_API_HOST=
+
+# Optional Blocknative API key for /legacy/mainnet/gas-price
+# BLOCK_NATIVE_API_KEY=
 
 # Comet registry admin API: its tokens, as a JSON list on one line, in single
 # quotes. Each entry names who holds the token, the SHA-256 of the token as

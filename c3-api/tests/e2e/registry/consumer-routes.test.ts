@@ -10,7 +10,7 @@ import * as Eth from '../../../lib/eth-constants.js';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 import type * as KnownNetwork from '../../../lib/well-known/networks/network.js';
 
-import { streamEventsOf } from '../../../src/transaction-history-handler/streams.js';
+import { streamEventsOf } from '../../../src/transaction-history-handler/transaction-history-items-handler.js';
 
 import { MemoryKv, refusingKv } from '../../util/kv.js';
 import * as mock from '../../util/mock/mock.js';
@@ -267,9 +267,25 @@ t.test('without an active version the market and account routes fail explicitly'
     t.equal(response.headers.get('x-registry-version'), null, 'and no version, because none answered');
   }
 
+  // blocknative's estimates, in gwei, by the confidence the route labels them with
+  fetch.expect(Eth.mainnetGasPriceEndpoint).returns(JSON.stringify({
+    blockPrices: [ {
+      estimatedPrices: [
+        { confidence: 99, price: 40 },
+        { confidence: 95, price: 30 },
+        { confidence: 90, price: 25 },
+        { confidence: 80, price: 20 },
+      ],
+    } ],
+  }));
   const gasPrice = await get(env, '/legacy/mainnet/gas-price');
-  t.equal(gasPrice.status, 410, 'a route that needs no registry is unaffected');
-  t.equal((await envelopeOf(t, gasPrice)).code, 'GONE', 'and answers that it is retired');
+  t.equal(gasPrice.status, 200, 'a route that needs no registry is unaffected');
+  t.same(await gasPrice.json(), {
+    fastest:  { value: '40000000000' },
+    fast:     { value: '30000000000' },
+    average:  { value: '25000000000' },
+    safe_low: { value: '20000000000' },
+  }, 'and answers what it was given');
 
   /*
    * A path that names no market endpoint is the client's mistake whatever
@@ -472,16 +488,10 @@ t.test('a cursor issued before the registry is ended, as one of another version 
     registryVersionId:       registry.versionId,
   }, 'naming no version for the cursor, and the version that is active now');
 
-  const upgraded = await page(cursors.upgraded);
-  t.equal(upgraded.status, 409,
+  t.equal((await page(cursors.upgraded)).status, 409,
     'one an earlier release upgraded is ended by a version that reads a stream it does not');
-  t.equal((await envelopeOf(t, upgraded)).code, 'REGISTRY_VERSION_CHANGED');
-  const ofTheRegistry = await page(cursors.ofTheRegistry);
-  t.equal(ofTheRegistry.status, 409, 'as a cursor the registry issued for a version without Base is');
-  t.equal((await envelopeOf(t, ofTheRegistry)).code, 'REGISTRY_VERSION_CHANGED');
-  const changed = await page(cursors.changed);
-  t.equal(changed.status, 409, 'and as one that reads other streams on its networks is');
-  t.equal((await envelopeOf(t, changed)).code, 'REGISTRY_VERSION_CHANGED');
+  t.equal((await page(cursors.ofTheRegistry)).status, 409, 'as a cursor the registry issued for a version without Base is');
+  t.equal((await page(cursors.changed)).status, 409, 'and as one that reads other streams on its networks is');
 });
 
 /*
@@ -547,10 +557,8 @@ t.test('a cursor is ended before its filter is resolved against the version now 
     `/account/0x420f253087044b8BCf028dd89F8fe83Ba6275E84/transaction_history?markets[]=1_${market}`
       + (cursor === undefined ? '' : `&cursor=${cursor}`));
 
-  const usdc = await page(USDC, cursors.usdc);
-  t.equal(usdc.status, 409,
+  t.equal((await page(USDC, cursors.usdc)).status, 409,
     'a cursor of a market the version still serves is ended, since the version reads other streams');
-  t.equal((await envelopeOf(t, usdc)).code, 'REGISTRY_VERSION_CHANGED');
 
   const ended = await page(weth, cursors.weth);
   t.equal(ended.status, 409, 'and so is one of the market whose history the version no longer serves');
@@ -572,9 +580,10 @@ t.test('a cursor is ended before its filter is resolved against the version now 
 
 /*
  * The history names a cursor by the hex SHA-256 of what it holds, and hands
- * out no other. A value of any other form is no cursor: it is invalid, and KV
- * is not asked for it, since workerd refuses some such keys outright — '',
- * '.' and '..' — and the request would fail with that instead.
+ * out no other. A value of any other form is no cursor: it is invalid as one
+ * KV does not hold is, and KV is not asked for it, since workerd refuses some
+ * such keys outright — '', '.' and '..' — and the request would fail with
+ * that instead.
  */
 t.test('a cursor of another form than the history hands out is invalid, without asking KV', async t => {
   const registry = await activeRegistryDatabase();
@@ -609,8 +618,8 @@ t.test('a cursor of another form than the history hands out is invalid, without 
   t.same(asked, [], 'and KV was asked for none of them');
 
   const unknown = await page(issued);
-  t.equal(unknown.status, 409, 'while a cursor of the form the history hands out that KV does not hold has expired');
-  t.equal((await envelopeOf(t, unknown)).code, 'CURSOR_EXPIRED', 'with the code that tells the client to restart pagination');
+  t.same([ unknown.status, await unknown.text() ], [ 400, 'Cursor is invalid' ],
+    'while a cursor of the form the history hands out is invalid when KV does not hold it');
   t.same(asked, [ issued ], 'which KV was asked for');
 });
 

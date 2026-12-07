@@ -15,7 +15,6 @@ import { checksumAddress, type RegistryComet } from '../lib/model/comet-registry
 import type { MarketIdentity } from '../lib/computations/market/market-summary.js';
 
 import { ApiError } from './http/errors.js';
-import { jsonResponse } from './http/json.js';
 import type { Catalog } from './registry/catalog.js';
 
 import {
@@ -194,7 +193,7 @@ async function latestSummary(
    * would change its shape with an activation.
    */
   const flattedSummary = summary.flat();
-  return jsonResponse(flattedSummary);
+  return new Response(JSON.stringify(flattedSummary));
 }
 
 async function latestRewardsSummary(
@@ -202,19 +201,19 @@ async function latestRewardsSummary(
   context: RouterContext,
 ): Promise<Response> {
   if (network === AllNetworks) {
-    return jsonResponse(
-      {
+    return new Response(
+      JSON.stringify({
         error: `Invalid network name for route`,
-      },
+      }),
       { status: 400 }
     );
   }
 
   if (contract === AllContracts) {
-    return jsonResponse(
-      {
+    return new Response(
+      JSON.stringify({
         error: `Invalid contract specifier for route`,
-      },
+      }),
       { status: 400 }
     );
   }
@@ -251,7 +250,7 @@ async function latestRewardsSummary(
     },
   ]));
   const snaked = snakeifyCamelObject(rewardsSummary);
-  return jsonResponse(snaked);
+  return new Response(JSON.stringify(snaked));
 }
 
 async function historicalSummary(
@@ -373,7 +372,7 @@ async function historicalSummary(
   );
 
   const flattedSummary = historicalSummary.flat();
-  return jsonResponse(flattedSummary);
+  return new Response(JSON.stringify(flattedSummary));
 }
 
 async function rewardsDappData(
@@ -420,7 +419,7 @@ async function rewardsDappData(
   );
 
   const flattedMarketRewards = marketRewards.flat();
-  return jsonResponse(flattedMarketRewards);
+  return new Response(JSON.stringify(flattedMarketRewards));
 }
 
 export type {

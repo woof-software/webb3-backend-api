@@ -10,7 +10,6 @@ import * as governanceModel from '../../lib/model/governance.js';
 
 import * as KnownNetwork from '../../lib/well-known/networks/network.js';
 
-import { jsonResponse } from '../http/json.js';
 import { AllContracts, GovernanceRouteData } from '../router.js';
 
 import { Context } from './handlers.js';
@@ -37,12 +36,11 @@ async function getAccounts(
   // Parse and use any query selectors for the resulting data.
   const pageSize = parseInt(queryParams.get('page_size') ?? '20');
   const pageNumber = parseInt(queryParams.get('page_number') ?? '1');
-  // a list may have a space after a comma, as in `0xA, 0xB` or the query string's `0xA,+0xB`
   const addressesRaw = (
     queryParams
       .get('addresses')
       ?.split(',')
-      .map(address => address.trim().toLowerCase())
+      .map(address => address.toLowerCase())
   ) ?? [];
 
   // verify deprecation of pagination parameters
@@ -99,7 +97,7 @@ async function getAccounts(
 
     // format response
     const accounts: governanceModel.Account[] = results.data.accounts.map(account => parseDelegate({ account }));
-    return jsonResponse({ accounts });
+    return new Response(JSON.stringify({ accounts }));
   }
 
   // if no specific addresses were requested, we enumerate all accounts
@@ -120,7 +118,7 @@ async function getAccounts(
     const parsed = parseDelegate(delegate);
     return { ...parsed, rank: index + 1 };
   });
-  return jsonResponse({ accounts });
+  return new Response(JSON.stringify({ accounts }));
 }
 
 function parseDelegate(delegate: { account: TallyApi.Account }): governanceModel.Account {

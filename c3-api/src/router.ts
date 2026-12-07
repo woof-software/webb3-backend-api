@@ -76,14 +76,6 @@ const AllNetworks = 'all-networks' as const;
  */
 const DefaultCompContract = 'comp' as const;
 
-/*
- * When /legacy/mainnet/gas-price was deprecated, in seconds since the epoch:
- * 2026-11-06T00:00:00Z, the day its retirement was decided. The route sends
- * it in its Deprecation header as `@` and the seconds, the form RFC 9745
- * gives that header.
- */
-const GAS_PRICE_DEPRECATED_AT = 1793923200;
-
 interface MarketRouteData {
   apiHost: string;
   nodeHost: string;
@@ -128,7 +120,6 @@ interface TransactionHistoryRouteData {
   apiHost: string;
   nodeHost: string;
   nodeKey: string;
-  // in lowercase, whatever case the path named it in (accountOf)
   accountAddress: Eth.Address;
   queryParams: URL['searchParams'];
   /*
@@ -142,7 +133,6 @@ interface AccountRouteData {
   apiHost: string;
   nodeHost: string;
   nodeKey: string;
-  // in lowercase, whatever case the path named it in (accountOf)
   account: Eth.Address;
   catalog: Catalog;
 }
@@ -270,18 +260,14 @@ async function unsafeRoute(
       );
     }
     /*
-     * /legacy/mainnet/gas-price, retired: it served the V2 app gas prices
-     * from an API that no longer answers, and failed every request. It reads
-     * nothing, and answers 410 in the envelope with the instant it was
-     * deprecated.
+     * /legacy/mainnet/gas-price
+     * NOTE: does not depend on an evaluator.
      */
     else if (true
       && route.startsWith('/legacy/mainnet/gas-price')
       && request.method === 'GET'
     ) {
-      throw new ApiError('GONE', `/legacy/mainnet/gas-price is retired`, undefined, {
-        'Deprecation': `@${GAS_PRICE_DEPRECATED_AT}`,
-      });
+      return v2Handlers.getGasPrice(context.env.BLOCK_NATIVE_API_KEY || '');
     }
     /*
      * /account/{wallet-address}/transaction_history
@@ -292,11 +278,10 @@ async function unsafeRoute(
       && accountPathMatch !== null
       && accountPathMatch[2] === 'transaction_history'
     ) {
-      const segment        = accountPathMatch[1];
-      const accountAddress = accountOf(segment);
-      if (accountAddress === null) {
+      const accountAddress = accountPathMatch[1];
+      if (!Eth.parseAddress(accountAddress)) {
         return new Response(
-          `Error: Bad account address: ${segment}`,
+          `Error: Bad account address: ${accountAddress}`,
           { status: 400 }
         );
       }
@@ -321,11 +306,10 @@ async function unsafeRoute(
       && accountPathMatch !== null
       && accountPathMatch[2] === 'rewards'
     ) {
-      const segment        = accountPathMatch[1];
-      const accountAddress = accountOf(segment);
-      if (accountAddress === null) {
+      const accountAddress = accountPathMatch[1];
+      if (!Eth.parseAddress(accountAddress)) {
         return new Response(
-          `Error: Bad account address: ${segment}`,
+          `Error: Bad account address: ${accountAddress}`,
           { status: 400 }
         );
       }
@@ -515,18 +499,6 @@ function isValidMarketEndpointSuffix(endpointSuffix: string): endpointSuffix is 
 
 function isValidGovernanceEndpointSuffix(endpointSuffix: string): endpointSuffix is ResourceEndpoint<'governance'> {
   return Object.keys(handlerMappings['governance']).includes(endpointSuffix);
-}
-
-/*
- * The account an account route names, as its handler is given it: a segment
- * that is an address (Eth.parseAddress), in lowercase whatever case it was
- * sent in. The history and the rewards cache what they compute by the
- * account, so every casing of an address is one account, with one set of
- * entries. Anything else names no account, and the route refuses it before
- * the registry or a node is read.
- */
-function accountOf(segment: string): Eth.Address | null {
-  return Eth.parseAddress(segment) ? segment.toLowerCase() as Eth.Address : null;
 }
 
 export {

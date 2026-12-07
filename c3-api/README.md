@@ -9,6 +9,7 @@ used by the Compound III frontend. See [./API.md](./API.md).
 # Getting Started
 
 Install dependencies with Node.js 22 or newer:
+
 ```sh
 npm install
 ```
@@ -17,6 +18,7 @@ The worker reads its markets from the registry in its D1 database, and the
 chain through the node provider proxy, so a local run needs both.
 
 Create the local database, with every migration applied:
+
 ```sh
 npm run d1:migrate:local
 ```
@@ -26,6 +28,7 @@ its provider keys in `../node-provider-proxy/.dev.vars` (see
 [Configuration](../node-provider-proxy/README.md#configuration) in its
 README). It is a package of its own, so its dependencies are installed there,
 the first time, before it starts:
+
 ```sh
 cd ../node-provider-proxy
 npm install
@@ -34,6 +37,7 @@ npm start -- --port 8788
 
 Then, in a second terminal and from this directory, run a local
 auto-reloading development build of the worker bound to it:
+
 ```sh
 npx wrangler dev --local -c wrangler.local-proxy.toml entrypoint.ts
 ```
@@ -52,9 +56,15 @@ the hashes of two admin tokens of your own into `.dev.vars`, as entries of
 approves the version and the other switches it on — before starting the
 worker ([The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and follow
 [Bringing an environment up for the first time](./REGISTRY_RUNBOOK.md#bringing-an-environment-up-for-the-first-time)
-with `API=http://localhost:8787`.
+from the root of the checkout, with your first token in `TOKEN`, and your
+second in it for step 5, the scripts its requests check the routing with
+built,
+`(cd c3-api && npx tsc -p tsconfig.scripts.json)`, and
+`export API=http://localhost:8787 NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1`:
+`NO_PROXY` and `no_proxy` keep the token off any proxy set for plain http.
 
 Then hit an endpoint:
+
 ```
 curl 'http://localhost:8787/market/{network}/{contract}/summary'
 ```
@@ -77,11 +87,14 @@ Migrations are numbered in the order they are applied, not by feature:
 `0001` is the Comet registry schema, `0002` marks the markets nobody has
 reviewed yet, `0003` adds how the frontend lists a market — its slug and
 whether it is institutional — `0004` drops the columns and indexes nothing
-uses, and `0011` adds the approvals an activation needs. `0005` to `0010`
-are left to work merged later, which an environment applies after `0011`:
+uses, `0011` adds the approvals an activation needs, and `0012` takes
+approvals and moves in the order the database recorded them, and an
+approval's expiry by the database's clock as well. `0005` to `0010` are left
+to work merged later, which an environment applies after `0012`:
 `wrangler d1 migrations apply` applies every file not applied yet, by name.
 
 Apply migrations to the local Miniflare database under `.wrangler/state`:
+
 ```sh
 npm run d1:migrate:local
 npx wrangler d1 execute APP_DB --local --command "PRAGMA foreign_key_check;"
@@ -89,15 +102,15 @@ npx wrangler d1 execute APP_DB --local --command "PRAGMA foreign_key_check;"
 
 Remote migrations always name the environment and must run before the
 worker release that needs them:
+
 ```sh
 npm run d1:migrate:stage
 npm run d1:migrate:production
 ```
 
-The Comet registry also binds `kv_registry` for its snapshot cache, its last
-check of the chain and the last announcement it gave up, two rate limiters
-for its administrative routes, and an hourly Cron trigger for its resumable
-sync.
+The Comet registry also binds `kv_registry` for its snapshot cache and its
+last check of the chain, two rate limiters for its administrative routes,
+and an hourly Cron trigger for its resumable sync.
 `REGISTRY_ADMIN_AUTH_RATE_LIMITER` counts every request under
 `/registry/v1/admin/` that comes over `https`, or over `http` to a worker
 run on your own machine, before its token is checked, 60 a minute for each
@@ -149,16 +162,24 @@ never used: the import refuses to start over one of its own, a read takes
 the default in its place, and `GET /registry/v1/admin/status` names it under
 the alert `configuration-invalid`, as it does a `COMET_SOURCE_REPOSITORY` or
 `COMET_SOURCE_REF` that names no source, and a `COMET_REGISTRY_WEBHOOK_URL`
-that is not an `https` URL, to which nothing is announced. That one is a
-secret, corrected with `npx wrangler secret put` rather than a deploy.
+that is not an `https` URL, or carries a username or a password, to which
+nothing is announced. That one is a
+secret: correct it by putting it again, as step 3 of
+[Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes) does, rather
+than by a deploy.
 
 The secrets, and every other value an environment sets outside
 `wrangler.toml` — the registry's among them, such as
-`COMET_REGISTRY_ADMIN_TOKENS` and `COMET_REGISTRY_WEBHOOK_URL` — are listed in
+`COMET_GITHUB_TOKEN` and `COMET_REGISTRY_WEBHOOK_URL` — are listed in
 [./.dev.vars.example](./.dev.vars.example). Copy it to
-`.dev.vars` for local runs; deployed environments set them with
-`npx wrangler secret put <NAME> --env <environment>`, never in
-`wrangler.toml`. Stage and production set `COMET_GITHUB_TOKEN`: without a
+`.dev.vars` for local runs. Deployed environments set them, never in
+`wrangler.toml`, from `c3-api`, with the account check of
+[Before you start](./REGISTRY_RUNBOOK.md#before-you-start) first:
+`npx tsc -p tsconfig.scripts.json && ENVIRONMENT=<environment> node dist/scripts/environment-address.js > /dev/null && npx wrangler kv key list --binding kv_mainnet --env <environment> --remote --prefix account-check > /dev/null && npx wrangler secret put <NAME> --env <environment>`.
+The admin token list, `COMET_REGISTRY_ADMIN_TOKENS`, goes in
+only as step 4 of [The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)
+puts it, after its check. Every deployed environment sets
+`COMET_GITHUB_TOKEN`: without a
 token GitHub allows 60 API requests an hour per address, and a Worker shares
 its address with every other Worker that leaves Cloudflare through it.
 
@@ -166,6 +187,7 @@ Run the worker with the scheduled-event test route and trigger the Cron
 handler locally — with the node provider proxy on this machine, add
 `--test-scheduled` to the command in [Getting Started](#getting-started)
 instead of `npm run start:scheduled`:
+
 ```sh
 npm run start:scheduled
 curl "http://localhost:8787/cdn-cgi/handler/scheduled?cron=0+*+*+*+*"
@@ -192,31 +214,6 @@ network, beside four KV operations for each day of each market — about 3,600
 subrequests for the 29 markets of the source over 30 days. A `[limits]`
 section changes them for one Worker, for example to a million subrequests
 and 60 seconds of CPU an invocation.
-
-A page of an account's transaction history reads at most 200 ranges of logs
-across its markets, whether KV holds them or not.
-`TRANSACTION_HISTORY_RANGES_PER_PAGE` lowers that for one Worker, but a page
-reads one range of each group of markets it reads whatever it is set to:
-markets that share a rewards contract are read together. A range
-costs at most one KV read, two calls to the proxy and one KV write. An item
-the page enriches costs at most a KV read and a KV write, a call for its
-block, and two calls for each supply, withdrawal or absorbed debt in it. A
-page enriches at most 51 items, with up to ten more in flight for each
-rewards contract it reads, so it makes at most about 650 KV operations, and
-its calls keep it far inside 10,000 subrequests. Cloudflare's KV limits page
-allows an invocation, on either plan, "up to 1,000 operations to external
-services (for example, 500 Workers KV reads and 500 R2 reads)", fewer than
-the 10,000 subrequests its Workers limits page gives the Paid plan; the
-budget keeps a page under the lower figure. A first page, whatever its
-`limit`, reads every market whose history is quiet down to its creation
-block, which costs a KV read for each range KV holds: about 130 to 145 ranges
-for an account without history, with the markets served in November 2026.
-With `markets[]`, a page reads only the markets read together with one it
-names. Lowered below what a first page needs to reach an item, or, for an
-account without history, to read its markets down to their creation blocks,
-the budget leaves the page empty and not `done`, and since the ranges KV
-holds count as well, first pages stay so for as long as the budget is that
-low.
 
 # The Comet Market Registry
 
@@ -248,14 +245,13 @@ What that means for the endpoints:
 - an address the active version does not describe is not a market, and is
   refused with `400`, on any network;
 - transaction history cursors carry the version they were issued against,
-  the markets it reads, the block their ranges of logs are counted from,
-  and the size of those ranges. A cursor stays valid across versions that
-  read the same markets from the same blocks in ranges of the same size;
-  one from a version that read others, or counted from another block, is
-  refused with `409 REGISTRY_VERSION_CHANGED`, whatever mainnet market its
-  `markets[]` names, and the client restarts pagination. So is a cursor
-  issued before the registry, which carries no version, whatever it reads,
-  and one whose ranges were of another size, whatever version answers it;
+  the markets it reads, and the block their ranges of logs are counted
+  from. A cursor stays valid across versions that read the same markets
+  from the same blocks; one from a version that read others, or counted
+  from another block, is refused with `409 REGISTRY_VERSION_CHANGED`,
+  whatever mainnet market its `markets[]` names, and the client restarts
+  pagination. So is a cursor issued before the registry, which carries no
+  version, whatever it reads;
 - routes that resolve no market — V2 and gas price — never read `APP_DB`,
   and governance reads it only to name the markets of proposal actions,
   which the static constants do not. The proposal list, and the vote
@@ -372,24 +368,26 @@ what to expect at each step and what to do when something else happens, is
 A version is switched on by two people: an admin approves it, and an admin
 of another name activates it while the approval is in force, a day unless
 `COMET_REGISTRY_APPROVAL_TTL_S` says otherwise. The approval names the
-version on that its giver read the changes against, is of the change from
-that version to the approved one, and lets one activation through. A
+version on that its giver read the changes against and the snapshot those
+changes were of, is of the change from that version to that snapshot, and
+lets one activation through. A
 rollback needs nobody's approval, so that undoing a bad version takes one
 person, but it goes back one step only: to the version the one on replaced
 when it was last activated, if that is older. Going further back takes
 another rollback, and each is announced. The code holds these rules for
-every move, and migration `0011` holds them in the database too from an
-environment's first approval on.
+every move, and migrations `0011` and `0012` hold them in the database too
+from an environment's first approval on.
 
-Every activation and rollback that changes what is served is announced,
-once it has committed, to the webhook `COMET_REGISTRY_WEBHOOK_URL` names — a
+Every activation and rollback that changes what is served is announced
+once its command has answered — one whose command failed is not, even one
+the database made — to the webhook `COMET_REGISTRY_WEBHOOK_URL` names — a
 Slack incoming webhook for the team's channel: who switched which version
 on, in place of which, who approved it, which networks and markets that
 added, removed or changed, and last, why ([API.md](./API.md#registry-v1)).
-So is every approval, as it is given. The message is best
+So is every approval, once it is given. The message is best
 effort, sent once and given up after 5 seconds, and fails no command; the
-audit is the record, and the status raises `notification-failing` when a
-message was given up
+audit is the record, and a message given up is logged as
+`registry notification failed`
 ([Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes)).
 
 ## Bringing a registry up from nothing
@@ -418,32 +416,34 @@ Those decisions are checked in as the body of `PUT /versions/{id}/overlays`,
 [`registry/seed/production.json`](./registry/seed/README.md), with each
 market's Comet beside it in `production.comets.json`. The operator checks
 that the candidate holds the seed's markets and sends the file, and nothing
-runs outside the environment but the requests:
+runs outside the environment but the requests, which the runbook sends
+behind a check of the routing, each in the same command:
 
 ```sh
 # 1. import the whole source in one request. The run ends "heldForReview";
 #    note the registryVersionId it answers
-curl -X POST .../registry/v1/admin/sync -H "Authorization: Bearer $TOKEN" \
+curl --disable -X POST .../registry/v1/admin/sync -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{}'
 
 # 2. check that the candidate holds every market of the seed, under the Comet
 #    production.comets.json names for it
-curl .../registry/v1/admin/versions/$VERSION/changes -H "Authorization: Bearer $TOKEN" \
+curl --disable .../registry/v1/admin/versions/$VERSION/changes -H "Authorization: Bearer $TOKEN" \
   | jq -r '.markets.added[] | "\(.scope) \(.market.contracts.comet)"'
 
 # 3. send the seed: every decision, one transaction
-curl -X PUT .../registry/v1/admin/versions/$VERSION/overlays \
+curl --disable -X PUT .../registry/v1/admin/versions/$VERSION/overlays \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @registry/seed/production.json
 
-# 4. validate; one admin approves, and another activates. The first
-#    approval and activation expect nothing to be on; later ones name the
-#    version that is
-curl -X POST .../registry/v1/admin/versions/$VERSION/validate ...
-curl -X POST .../registry/v1/admin/versions/$VERSION/approve ... \
+# 4. validate; one admin reads the changes and approves them, by the
+#    snapshot they are of, and another activates. The first approval and
+#    activation expect nothing to be on; later ones name the version that is
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/validate ...
+curl --disable .../registry/v1/admin/versions/$VERSION/changes ...
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/approve ... \
   -H "Authorization: Bearer $APPROVER_TOKEN" \
-  -d '{"reason": "read its changes", "expectedActiveVersionId": null}'
-curl -X POST .../registry/v1/admin/versions/$VERSION/activate ... \
+  -d '{"reason": "read its changes", "expectedActiveVersionId": null, "expectedSnapshotChecksum": "<snapshotChecksum of the changes>"}'
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/activate ... \
   -d '{"reason": "first registry version", "expectedActiveVersionId": null}'
 ```
 
@@ -460,9 +460,7 @@ about them in places; labels and presentation data — asset display overrides
 and unwrapped collateral pairs — existed nowhere but the frontend, and were
 copied once from it at a named commit. Nothing in this API reads the
 presentation, but the first version already serves it, and the frontend stops
-being where it is decided. The seed also turns on the transaction history of
-eight markets that had none: each shares its rewards contract with a market
-whose history was served, so its logs come in the same requests.
+being where it is decided.
 
 Each document is complete, in the form the registry stores it, which is how
 `GET …/overlay` answers. The `PUT` writes all of them or none, in one D1
@@ -497,12 +495,12 @@ the new market — and the new network with it, since validation refuses a
 network nobody reviewed that serves a market — and validate:
 
 ```sh
-curl -X POST .../registry/v1/admin/sync ... \
+curl --disable -X POST .../registry/v1/admin/sync ... \
   -d '{"forceNewAttempt": true, "holdForReview": true, "reason": "review the new market"}'
 # a market of a chain no version described yet needs its network reviewed too
-curl -X PUT  .../registry/v1/admin/versions/$VERSION/networks/<chain>/overlay ...
-curl -X PUT  .../registry/v1/admin/versions/$VERSION/markets/<chain>/<key>/overlay ...
-curl -X POST .../registry/v1/admin/versions/$VERSION/validate ...
+curl --disable -X PUT  .../registry/v1/admin/versions/$VERSION/networks/<chain>/overlay ...
+curl --disable -X PUT  .../registry/v1/admin/versions/$VERSION/markets/<chain>/<key>/overlay ...
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/validate ...
 ```
 
 A new attempt at the same commit inherits what was reviewed for the attempts
@@ -556,6 +554,7 @@ its file, and says why. A new test runs there, in whichever directory it
 lives, unless it is added to that list as one that needs either.
 
 ## How to Update E2E test dumps
+
 The E2E tests have been configured with dumps in order to significantly cut down on requests to
 node providers. There are two types of dump files which are used in tests
 
@@ -630,8 +629,6 @@ secret_access_key = 🤐
 endpoint = https://<r2-id>.r2.cloudflarestorage.com
 ```
 
-
-
 After setting that up, you can now run the sync script. This will update the files in the r2 bucket.
 
 ```sh
@@ -662,9 +659,8 @@ NOTE that the node endpoint for the network _must_ support all of the
 `eth_*` JSON-RPCs corresponding with the computations defined in
 `lib/computations/evm`. For example, `lib/computations/evm/eth-call.ts`
 requires `eth_call` support; `lib/computations/evm/eth-get-logs.ts`
-requires `eth_getLogs` support, with block ranges of any size; a range
-the node refuses, as providers refuse one whose logs do not fit a single
-answer, is read again in halves; and so on.
+requires `eth_getLogs` support, with arbitrarily-sized block ranges; and
+so on.
 
 1. Adding a network description
 
@@ -715,6 +711,9 @@ overall accuracy of estimated timestamps for that network. Grossly
 inaccurate estimates can result in the API computing answers affected by
 time skew, which can present as user-facing bugs in some circumstances.
 
+You should add test-cases to `./tests/lib/timestamp-estimate.test.ts` for
+your new network to ensure that estimations don't error too widely.
+
 The historical market summary does not rely on them: it finds the first
 block of each UTC day from the blocks' own timestamps
 (`lib/computations/market/day-opening-block.ts`), and takes the estimate only
@@ -724,8 +723,8 @@ The accuracy of `Eth.estimateBlockTimestampRelative(..)` should not error
 more than 1hr (3,600s) for a new network when performing estimates
 relative to the 'latest' block
 
-The accuracy of `Eth.estimateBlockTimestamp(..)` should in general not
-exceed ~3hrs (10,800s).
+The epsilon accuracy of `Eth.estimateBlockTimestamp(..)` is configurable
+per-network, but in general should not exceed ~3hrs (10,800s).
 
 4. Add well-known contracts
 
@@ -735,8 +734,9 @@ well-known contracts on that network are described.
 Markets do not belong there any more. Comet deployments, their base,
 collateral and reward tokens, and their price feeds come from the Comet
 registry: add the network to the allowlist in
-`src/registry/source/roots.ts`, import it, review its overlay, and activate
-the version. Nothing about a new market requires a Worker release.
+`src/registry/source/roots.ts`, import it, review its overlay, validate the
+version, have it approved, and activate it. Nothing about a new market
+requires a Worker release.
 
 What a new network still needs here is everything the registry does not
 describe: the governance contracts, a `BridgeReceiver` corollary where
@@ -785,6 +785,7 @@ In `src/governance-handlers/proposals.ts`, there is a function called
 to support the new network.
 
 # Request Routing
+
 The server accepts requests at the Cloudflare worker
 [entrypoint](./entrypoint.ts), which decides by the path, and nowhere else,
 which of two routers answers a request:
@@ -818,13 +819,13 @@ In this case, the symbols are the names of computations. This is like
 dependency injection: rather than invoking a function like:
 
 ```ts
-utilization({ blockNumber: 123 })
+utilization({ blockNumber: 123 });
 ```
 
 You can reference the utilization at block 123 symbolically:
 
 ```ts
-pull({ utilization: { blockNumber: 123 } })
+pull({ utilization: { blockNumber: 123 } });
 ```
 
 A 'pull' is a special type of expression that symbolizes looking up the
@@ -834,6 +835,7 @@ looks up the utilization at block 123.
 
 Since we aren't invoking the utilization function directly, the evaluator
 gets to decide:
+
 - _how_ to pull the utilization at block 123, and
 - _when_ to pull the utilization at block 123.
 
@@ -857,10 +859,7 @@ A `pipe` looks up some symbols by name in a given context and computes
 something out of the results. So, for example:
 
 ```ts
-pipe([
-  { ethGetBlock: { blockReference: 'latest' } },
-  ({ ethGetBlock: block }) => block.timestamp
-])
+pipe([{ ethGetBlock: { blockReference: "latest" } }, ({ ethGetBlock: block }) => block.timestamp]);
 ```
 
 The above `pipe` gets the `'latest'` block and extracts its timestamp.
@@ -878,19 +877,17 @@ A `join`, on the other hand, is recursive: it reduces an array of other
 redexes and computes something out of the results. So, for example:
 
 ```ts
-const blockTimestamp = (blockReference: Eth.BlockReference) => pipe([
-    { ethGetBlock: { blockReference } },
-    ({ ethGetBlock: block }) => block.timestamp
-])
+const blockTimestamp = (blockReference: Eth.BlockReference) =>
+  pipe([{ ethGetBlock: { blockReference } }, ({ ethGetBlock: block }) => block.timestamp]);
 
 join([
   [
     blockTimestamp({ blockReference: 10000 }),
     blockTimestamp({ blockReference: 20000 }),
-    blockTimestamp({ blockReference: 30000 }),
+    blockTimestamp({ blockReference: 30000 })
   ],
-  ([ t1, t2, t3 ]) => ((t2 - t1) + (t3 - t2)) / 20000,
-])
+  ([t1, t2, t3]) => (t2 - t1 + (t3 - t2)) / 20000
+]);
 ```
 
 The above `join` computes the average time between blocks for blocks
@@ -905,7 +902,7 @@ in a series of `pipe`s.
 In addition to `pull`, there are many other shorthand redexes for common
 types of `pipe` and `join`. Notably:
 
-- `pull`  is a `pipe` that returns the result of the lookup unchanged
+- `pull` is a `pipe` that returns the result of the lookup unchanged
 - `split` is a `join` that returns the results of its redexes unchanged
 - `value` is a `pipe` with an empty lookup that just returns a value
 - `pull1` is a `pull` that looks up only one symbol and unwraps it
@@ -914,25 +911,19 @@ types of `pipe` and `join`. Notably:
 An example for each expression:
 
 ```ts
-pull({ ethGetBlock: { blockReference: 'latest' } })
+pull({ ethGetBlock: { blockReference: "latest" } });
 // reduces to `{ ethGetBlock: <latest block> }`
 
-pull1({ ethGetBlock: { blockReference: 'latest' } })
+pull1({ ethGetBlock: { blockReference: "latest" } });
 // reduces to <latest block> (unwrapped from `{ ethGetBlock: ... }`)
 
-pipe1([
-  { ethGetBlock: { blockReference: 'latest' } },
-  latestBlock => latestBlock.timestamp
-])
+pipe1([{ ethGetBlock: { blockReference: "latest" } }, (latestBlock) => latestBlock.timestamp]);
 // note that with pipe1, you don't need to unwrap the result of the lookup
 
-split([
-  pull1({ ethGetBlock: { blockReference: 0 } }),
-  pull1({ ethGetBlock: { blockReference: 'latest' } }),
-])
+split([pull1({ ethGetBlock: { blockReference: 0 } }), pull1({ ethGetBlock: { blockReference: "latest" } })]);
 // reduces to [ <block 0>, <latest block> ]
 
-value(5)
+value(5);
 // reduces to 5
 // equivalent to pipe([ {}, ({}) => 5 ])
 ```
@@ -944,10 +935,7 @@ are in "scope". So the general type looks less like (pseudocode):
 ```ts
 // pipe-type: [ Lookup, (results: any) => Return | Redex<Return> ]
 // join-type: [ Redex<Return>[], (results: any[]) => Return | Redex<Return> ]
-type Redex<Return> = [
-  (Lookup | Redex<Return>[]),
-  (results: any) => (Return | Redex<Return>)
-]
+type Redex<Return> = [Lookup | Redex<Return>[], (results: any) => Return | Redex<Return>];
 ```
 
 and more like (pseudocode):
@@ -955,10 +943,7 @@ and more like (pseudocode):
 ```ts
 // pipe-type: [ Lookup<Scope>, (results: any) => Return | Redex<Scope, Return> ]
 // join-type: [ Redex<Scope, Return>[], (results: any[]) => Return | Redex<Scope, Return> ]
-type Redex<Scope, Return> = [
-  (Lookup<Scope> | Redex<Scope, Return>[]),
-  (results: any) => (Return | Redex<Scope, Return>)
-]
+type Redex<Scope, Return> = [Lookup<Scope> | Redex<Scope, Return>[], (results: any) => Return | Redex<Scope, Return>];
 ```
 
 The `Scope` type is a union of the `Compute.Spec`s upon which the
@@ -967,10 +952,10 @@ following:
 
 ```ts
 type SpecLike = {
-  name: string,                // e.g. 'utilization'
-  depends: Spec[],             // e.g. [ EthCall ]
-  expects: Key.ProducesKey,    // string|number|boolean|Array<...>|...
-  returns: Json.Representable, // Json values and implementors of toJSON()
+  name: string; // e.g. 'utilization'
+  depends: Spec[]; // e.g. [ EthCall ]
+  expects: Key.ProducesKey; // string|number|boolean|Array<...>|...
+  returns: Json.Representable; // Json values and implementors of toJSON()
 };
 ```
 
@@ -980,11 +965,11 @@ utilization computation might look like:
 
 ```ts
 type Utilization = {
-  name: 'utilization';
-  depends: [ EthCall ];
+  name: "utilization";
+  depends: [EthCall];
   returns: BigNumber;
   expects: {
-    network: ('ethereum-mainnet' | 'ethereum-goerli');
+    network: "ethereum-mainnet" | "ethereum-goerli";
     blockNumber: number;
     contract: {
       address: `0x${string}`;
@@ -1051,7 +1036,7 @@ This way it's not necessary to write code by constantly passing in the
 same generics. So you should never need to write:
 
 ```ts
-pull<EthGetBlock>({ ethGetBlock: { blockReference: 'latest' } });
+pull<EthGetBlock>({ ethGetBlock: { blockReference: "latest" } });
 ```
 
 which would indeed be pretty tedious.
@@ -1063,9 +1048,9 @@ implement computation `Spec`s:
 // Compute.Spec is a constructor for SpecLike types
 // NOTE that we do not provide a `depends`, it defaults to empty: []
 type A = Compute.Spec<{
-  name: 'a',
-  expects: number,
-  returns: string,
+  name: "a";
+  expects: number;
+  returns: string;
 }>;
 
 const a = Compute.Functor<A>().implement({
@@ -1074,7 +1059,7 @@ const a = Compute.Functor<A>().implement({
   // ... and the return type must be `A['returns']` or `string`.
   compute(num) {
     return num.toString();
-  },
+  }
 });
 ```
 
@@ -1084,21 +1069,21 @@ require methods other than `compute`. The `AbiFunction` computation
 we can look at `./lib/computations/comet/get-price.ts`:
 
 ```ts
-import { BigFixnum }    from '../../bigfixnum.js';
-import * as Eth         from '../../eth-constants.js';
-import * as AbiFunction from '../abi-function.js';
+import { BigFixnum } from "../../bigfixnum.js";
+import * as Eth from "../../eth-constants.js";
+import * as AbiFunction from "../abi-function.js";
 
 type GetPrice = AbiFunction.Spec<{
-  name: 'getPrice',
-  expects: { priceFeed: Eth.Address },
-  returns: BigFixnum,
+  name: "getPrice";
+  expects: { priceFeed: Eth.Address };
+  returns: BigFixnum;
 }>;
 
 const { implement } = AbiFunction.Functor<GetPrice>();
 const getPrice = implement({
   signature: `function getPrice(address) view returns (uint256)`,
-  parameters: ({ priceFeed }) => [ priceFeed ],
-  parser: ([ u256 ]) => BigFixnum.from({ decimals: 8, value: u256 }),
+  parameters: ({ priceFeed }) => [priceFeed],
+  parser: ([u256]) => BigFixnum.from({ decimals: 8, value: u256 })
 });
 
 export { GetPrice, getPrice };

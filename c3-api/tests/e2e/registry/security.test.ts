@@ -311,7 +311,7 @@ t.test('a request over plain http to another host spends nothing of its address\
 const UNKNOWN = '00000000-0000-4000-8000-000000000000';
 
 // unlike a move, an approval always names the version on it was read against
-const APPROVAL = { reason: 'not this one', expectedActiveVersionId: null };
+const APPROVAL = { reason: 'not this one', expectedActiveVersionId: null, expectedSnapshotChecksum: '0'.repeat(64) };
 
 const ROUTE_TABLE: Array<{ method: string, path: string, body?: unknown, role: Role }> = [
   { method: 'POST', path: '/registry/v1/admin/sync',                                         body: { markets: 0 },                  role: 'operator' },
@@ -373,6 +373,28 @@ t.test('a token reaches the routes of its role and of every role before it, and 
       t.equal(error.message, `the token ${role} has the role ${role}, and this route needs ${row.role}`);
     }
   }
+});
+
+/*
+ * A refusal for the role comes before the token's budget is counted: a monitor
+ * that keeps asking for what its role does not reach, a version list, still
+ * polls the status within the same minute.
+ */
+t.test('a refusal for the role spends nothing of the token\'s budget', async t => {
+  await freshDatabase();
+
+  const LIMIT = 30;
+  const address = '198.51.100.40';
+  const headers = { 'Authorization': `Bearer ${ROLE_TOKENS.monitor}`, 'CF-Connecting-IP': address };
+  const window = await startOfWindow();
+  const refused = new Set<number>();
+  for (let attempt = 0; attempt < LIMIT; attempt++) {
+    refused.add((await server.fetch('/registry/v1/admin/versions', { headers })).status);
+  }
+  const status = await server.fetch('/registry/v1/admin/status', { headers });
+  t.equal(windowOf(Date.now()), window, 'the requests were counted in one window of the limiter');
+  t.same([ ...refused ], [ 403 ], `${LIMIT} reads the role does not reach are refused for the role`);
+  t.equal(status.status, 200, 'and the same token still reads the status within the minute');
 });
 
 /*
