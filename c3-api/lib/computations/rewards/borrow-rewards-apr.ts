@@ -1,20 +1,22 @@
-import * as Eth     from '../../eth-constants.js';
-import * as Compute from '../../symbolic/computation.js';
+import { BigFixnum } from '../../bigfixnum.js';
+import * as Eth      from '../../eth-constants.js';
+import * as Compute  from '../../symbolic/computation.js';
+import * as Constant from '../../constants.js';
 
 import * as KnownNetwork from '../../well-known/networks/network.js';
 
 import type { RegistryComet } from '../../model/comet-registry.js';
 
-import type { GetPrice     } from '../comet/get-price.js';
+import type { GetPrice, PriceRead } from '../comet/get-price.js';
 import type { BasePrice    } from '../comet/base-price.js';
-import type { BaseUsdPrice } from '../comet/base-usd-price.js';
 import type { TotalBorrow  } from '../comet/total-borrow.js';
 
+import type { AprRead                    } from './supply-rewards-apr.js';
 import type { TotalsBasic                } from './totals-basic.js';
 import type { BaseMinForRewards          } from './base-min-for-rewards.js';
 import type { BorrowRewardsRatePerSecond } from './borrow-rewards-rate-per-second.js';
 
-import { type AprRead, basePriceLookup, basePriceOf, rewardsAprOf } from './rewards-apr.js';
+import { usdBasePriceFeedFor } from './base-price-feed.js';
 
 type BorrowRewardsApr = Compute.Spec<{
   name: 'borrowRewardsApr',
@@ -22,7 +24,6 @@ type BorrowRewardsApr = Compute.Spec<{
     // comet
     GetPrice,
     BasePrice,
-    BaseUsdPrice,
     TotalBorrow,
     // rewards
     TotalsBasic,
@@ -44,29 +45,55 @@ type BorrowRewardsApr = Compute.Spec<{
   returns: AprRead;
 }>;
 
-const { implement, pipe } = Compute.Functor<BorrowRewardsApr>({});
+const { implement, pipe, pipe1 } = Compute.Functor<BorrowRewardsApr>({});
 const borrowRewardsApr = implement({
-  // 4: where the feed the registry version names reverts, the base price is read from the one the Comet names
-  version: 4,
+  // 2: a price that reverts is answered, not thrown
+  version: 2,
   compute({ apiHost, nodeHost, nodeKey, rewardsTokenPriceFeed, blockNumber, contract, network }) {
-    const frame = { apiHost, nodeHost, nodeKey, blockNumber, contract, network };
+    /*
+     * The base price in the unit the reward feed answers in: the market's own
+     * base price, or its USD feed where the reward price is in USD and the
+     * market quotes its base asset.
+     */
+    const usdBasePriceFeed = usdBasePriceFeedFor(contract);
+    const basePriceComputation: { basePrice?: any, getPrice?: any } = usdBasePriceFeed === null
+      ? { basePrice: { apiHost, nodeHost, nodeKey, blockNumber, contract, network } }
+      : { getPrice:  { apiHost, nodeHost, nodeKey, priceFeed: usdBasePriceFeed, blockNumber, contract, network } };
+
     return pipe([
       {
-        totalsBasic: frame,
-        baseMinForRewards: frame,
-        getPrice: { ...frame, priceFeed: rewardsTokenPriceFeed },
-        ...basePriceLookup(frame),
-        totalBorrow: frame,
-        borrowRewardsRatePerSecond: frame,
+        totalsBasic: { apiHost, nodeHost, nodeKey, blockNumber, contract, network },
+        baseMinForRewards: { apiHost, nodeHost, nodeKey, blockNumber, contract, network },
+        getPrice: { apiHost, nodeHost, nodeKey, priceFeed: rewardsTokenPriceFeed, blockNumber, contract, network },
+        totalBorrow: { apiHost, nodeHost, nodeKey, blockNumber, contract, network },
+        borrowRewardsRatePerSecond: { apiHost, nodeHost, nodeKey, blockNumber, contract, network },
       },
-      reads => rewardsAprOf({
-        rewardPrice:   reads.getPrice,
-        basePrice:     basePriceOf(reads),
-        principal:     reads.totalsBasic.totalBorrowBase,
-        total:         reads.totalBorrow,
-        baseMin:       reads.baseMinForRewards,
-        ratePerSecond: reads.borrowRewardsRatePerSecond,
-      }),
+      ({
+        totalBorrow,
+        baseMinForRewards,
+        borrowRewardsRatePerSecond,
+        //
+        getPrice: rewardsTokenPrice,
+        totalsBasic: { totalBorrowBase },
+      }) => pipe1([
+        basePriceComputation,
+        (basePrice: PriceRead): AprRead => {
+          if (rewardsTokenPrice.status === 'error') {
+            return rewardsTokenPrice;
+          }
+          if (basePrice.status === 'error') {
+            return basePrice;
+          }
+          if (totalBorrowBase.lte(baseMinForRewards)) {
+            return { status: 'success', apr: BigFixnum.from({ value: 0 }) };
+          }
+          const borrowValue = basePrice.price.mul(totalBorrow);
+          const rewardsValueAnnual = rewardsTokenPrice.price
+            .mul(borrowRewardsRatePerSecond)
+            .mul(Constant.secondsPerYear);
+          return { status: 'success', apr: rewardsValueAnnual.div(borrowValue) };
+        },
+      ])
     ]);
   }
 });

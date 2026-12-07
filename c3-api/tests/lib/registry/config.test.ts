@@ -7,7 +7,6 @@ import { assertImportable, registryConfig, webhookUrlOf } from '../../../src/reg
 import { isRegistryError } from '../../../src/registry/errors.js';
 import { importerDeps } from '../../../src/registry/scheduled.js';
 
-import { quietLog } from '../../util/quiet-log.js';
 import { makeTestEnv } from '../../util/test-env.js';
 
 /*
@@ -107,7 +106,11 @@ t.test('the webhook is on, off or invalid, and the configuration never holds it'
   t.equal(webhookUrlOf(makeTestEnv({ COMET_REGISTRY_WEBHOOK_URL: 'https://HOOKS.Example.TEST:443/services/T0' })),
     'https://hooks.example.test/services/T0', 'as the runtime parses it');
 
-  for (const value of [ 'http://hooks.example.test/services/T0', 'hooks.example.test/services/T0', 'not a url', 'ftp://hooks.example.test/x' ]) {
+  for (const value of [
+    'http://hooks.example.test/services/T0', 'hooks.example.test/services/T0', 'not a url', 'ftp://hooks.example.test/x',
+    // a username or a password in the URL, which no webhook takes and the Fetch standard's Request refuses
+    'https://user:secret@hooks.example.test/services/T0', 'https://user@hooks.example.test/services/T0', 'https://:secret@hooks.example.test/services/T0',
+  ]) {
     const config = configOf({ COMET_REGISTRY_WEBHOOK_URL: value });
     t.equal(config.webhook, 'invalid', `${JSON.stringify(value)} is no webhook a message can go to`);
     t.same(config.invalid, [ 'COMET_REGISTRY_WEBHOOK_URL' ], 'and is named, by the secret it is set under');
@@ -136,13 +139,13 @@ t.test('anything else is named, and the default stands in for it', async t => {
 t.test('the cache reads what the importer and the status read', async t => {
   const env = makeTestEnv({ REGISTRY_SNAPSHOT_CACHE_TTL_S: '120', REGISTRY_STALE_FALLBACK_MAX_S: '' });
   t.same(
-    [ cacheDepsOf(env, quietLog).ttlSeconds, cacheDepsOf(env, quietLog).staleSeconds ],
+    [ cacheDepsOf(env).ttlSeconds, cacheDepsOf(env).staleSeconds ],
     [ 120, 3600 ],
     'a blank fallback window keeps the fallback, as a blank import setting keeps its default',
   );
-  t.equal(cacheDepsOf(makeTestEnv({ REGISTRY_STALE_FALLBACK_MAX_S: 'off' }), quietLog).staleSeconds, 3600,
+  t.equal(cacheDepsOf(makeTestEnv({ REGISTRY_STALE_FALLBACK_MAX_S: 'off' })).staleSeconds, 3600,
     'and a window that is no number is answered with the default, as the status says');
-  t.equal(cacheDepsOf(makeTestEnv({ REGISTRY_STALE_FALLBACK_MAX_S: '0' }), quietLog).staleSeconds, 0,
+  t.equal(cacheDepsOf(makeTestEnv({ REGISTRY_STALE_FALLBACK_MAX_S: '0' })).staleSeconds, 0,
     'while zero switches it off');
 });
 
@@ -154,7 +157,7 @@ t.test('the cache reads what the importer and the status read', async t => {
 t.test('the import refuses its own invalid settings, all of them at once', async t => {
   const env = makeTestEnv({ COMET_UPSTREAM_CHECK_INTERVAL_S: '24h', COMET_SYNC_LEASE_SECONDS: '-1' });
   try {
-    importerDeps(env, quietLog);
+    importerDeps(env);
     t.fail('the import starts');
   } catch (error) {
     t.ok(isRegistryError(error) && error.code === 'SOURCE_CONFIGURATION_INVALID', 'the import is refused');
@@ -167,7 +170,7 @@ t.test('the import refuses its own invalid settings, all of them at once', async
 
   t.doesNotThrow(() => assertImportable(configOf({ REGISTRY_STALE_FALLBACK_MAX_S: 'off' })),
     'a setting only reads take is answered with its default, and the import runs');
-  t.same(importerDeps(envOf({ COMET_SYNC_MARKETS_PER_INVOCATION: 7 }), quietLog).config, {
+  t.same(importerDeps(envOf({ COMET_SYNC_MARKETS_PER_INVOCATION: 7 })).config, {
     leaseSeconds:            900,
     marketsPerInvocation:    7,
     upstreamIntervalSeconds: 86400,

@@ -2,12 +2,13 @@ import {
   Address,
   PriceFeedV1,
   ValidationSummaryV1,
+  VersionStatus,
   marketKey,
 } from '../../lib/model/comet-registry.js';
 
 import { ApiError } from '../http/errors.js';
 
-import { RegistryError, conflict, isRegistryError } from './errors.js';
+import { RegistryError, isRegistryError } from './errors.js';
 import type { RegistryErrorCode } from './errors.js';
 import {
   feedOf,
@@ -19,22 +20,21 @@ import {
   parseNetworkOverlay,
 } from './overlay.js';
 import type { MarketOverlay, NetworkOverlay } from './overlay.js';
-import { readOverlays } from './overlay-store.js';
-import { exceptionStatements, readUnreviewed, readVersion } from './repository.js';
-import type { RegistryVersionRow, VersionStatus } from './rows.js';
-import { Condition, changedRows, conditioned, insertStatement } from './sql-condition.js';
+import {
+  Condition,
+  changedRows,
+  conditioned,
+  exceptionStatements,
+  insertStatement,
+  readOverlays,
+  readRevision,
+  readUnreviewed,
+  readValidationSummary,
+  readVersion,
+  unchanged,
+} from './repository.js';
 import { importOf, noRunImporting } from './sync.js';
 import { judgeVersion, verdictStatements } from './validation.js';
-import { readRevision, readValidationSummary, unchanged } from './validation-store.js';
-
-// the version a route names by its id: one that does not exist is the same 404 on every route
-async function requireVersion(db: D1Database, versionId: string): Promise<RegistryVersionRow> {
-  const version = await readVersion(db, versionId);
-  if (version === null) {
-    throw new ApiError('NOT_FOUND', `no registry version with that id`);
-  }
-  return version;
-}
 
 /*
  * The administrative command behind `POST /versions/{id}/validate`.
@@ -64,7 +64,10 @@ async function decided(
 }
 
 async function validateStoredVersion(db: D1Database, versionId: string): Promise<ValidationOutcome> {
-  const version = await requireVersion(db, versionId);
+  const version = await readVersion(db, versionId);
+  if (version === null) {
+    throw new ApiError('NOT_FOUND', `no registry version with that id`);
+  }
 
   /*
    * Revalidating a decided version is the same answer again, whichever way
@@ -84,7 +87,7 @@ async function validateStoredVersion(db: D1Database, versionId: string): Promise
    * as invalid, so the answer is to wait rather than to fail.
    */
   if (run?.status === 'running') {
-    throw conflict('IMPORT_STILL_RUNNING', `the import of this registry version is still running`);
+    throw new ApiError('CONFLICT', `the import of this registry version is still running`);
   }
 
   /*
@@ -110,7 +113,7 @@ async function validateStoredVersion(db: D1Database, versionId: string): Promise
        */
       return decided(db, current);
     }
-    throw conflict('CANDIDATE_CHANGED', `the candidate changed while it was being validated; validate it again`);
+    throw new ApiError('CONFLICT', `the candidate changed while it was being validated; validate it again`);
   }
 
   return {
@@ -121,7 +124,7 @@ async function validateStoredVersion(db: D1Database, versionId: string): Promise
 }
 
 export type { ValidationOutcome };
-export { requireVersion, validateStoredVersion };
+export { validateStoredVersion };
 
 /*
  * Complete overlay replacement.
@@ -244,9 +247,12 @@ async function resolveFeeds(
 }
 
 async function importingVersion(db: D1Database, versionId: string) {
-  const version = await requireVersion(db, versionId);
+  const version = await readVersion(db, versionId);
+  if (version === null) {
+    throw new ApiError('NOT_FOUND', `no registry version with that id`);
+  }
   if (version.status !== 'importing') {
-    throw conflict('VERSION_NOT_IMPORTING', `a ${version.status} registry version cannot be changed`);
+    throw new ApiError('CONFLICT', `a ${version.status} registry version cannot be changed`);
   }
   return version;
 }
@@ -403,8 +409,8 @@ function marketStatements(
 
 function refuseRewardFeedWithoutReward(key: string, row: MarketTarget, overlay: MarketOverlay): void {
   if (overlay.rewardPriceFeed !== null && row.reward_id === null) {
-    throw conflict(
-      'REWARD_FEED_WITHOUT_REWARD',
+    throw new ApiError(
+      'CONFLICT',
       `${key} has no reward asset on chain, so it cannot carry a reward price feed`,
     );
   }
@@ -448,13 +454,13 @@ async function writeReview(db: D1Database, statements: D1PreparedStatement[]): P
   } catch (error) {
     const message = String(error);
     if (message.includes('UNIQUE constraint failed') && message.includes('markets.slug')) {
-      throw conflict('SLUG_TAKEN', `another market of this network already has that slug`);
+      throw new ApiError('CONFLICT', `another market of this network already has that slug`);
     }
     if (message.includes('UNIQUE constraint failed: markets.registry_version_id')) {
-      throw conflict('DEFAULT_TAKEN', `another market of this version is already the default`);
+      throw new ApiError('CONFLICT', `another market of this version is already the default`);
     }
     if (message.includes('registry version is not importing')) {
-      throw conflict('VERSION_NOT_IMPORTING', `the registry version is no longer importing, so it cannot be changed`);
+      throw new ApiError('CONFLICT', `the registry version is no longer importing, so it cannot be changed`);
     }
     throw error;
   }
@@ -616,8 +622,8 @@ async function writeOverlays(
   const stale = [ ...plannedNetworks, ...plannedMarkets ]
     .filter(entry => entry.expectedDigest !== undefined && entry.expectedDigest !== entry.previous);
   if (stale.length > 0) {
-    throw conflict(
-      'OVERLAY_CHANGED',
+    throw new ApiError(
+      'CONFLICT',
       `the overlay of ${stale.map(entry => entry.scope).join(', ')} is no longer the one this was decided against; read it again`,
       { current: Object.fromEntries(stale.map(entry => [ entry.scope, entry.previous ])) },
     );
@@ -728,9 +734,9 @@ async function writeOverlays(
 
     if (changedRows(results[0]!) !== 1) {
       const current = await readVersion(db, input.versionId);
-      throw current === null || current.status !== 'importing'
-        ? conflict('VERSION_NOT_IMPORTING', `a ${current?.status ?? 'removed'} registry version cannot be changed`)
-        : conflict('OVERLAY_CHANGED', `the registry version changed while this overlay was being written; read it again`);
+      throw new ApiError('CONFLICT', current === null || current.status !== 'importing'
+        ? `a ${current?.status ?? 'removed'} registry version cannot be changed`
+        : `the registry version changed while this overlay was being written; read it again`);
     }
   }
 

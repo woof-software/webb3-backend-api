@@ -3,18 +3,15 @@ import t, { Test } from 'tap';
 import { randomUUID } from 'node:crypto';
 
 import C3Api, { Env } from '../../../entrypoint.js';
-import { sha256 } from '../../../lib/hash.js';
 import type { ActivationResultV1 } from '../../../lib/model/comet-registry.js';
+import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import type { FieldChange, VersionChanges } from '../../../src/registry/changes.js';
 import type { WebhookBody } from '../../../src/registry/notifications.js';
-import type { RegistryStatus } from '../../../src/registry/status.js';
 
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import type { RegistryDatabase } from '../../util/registry-database.js';
-import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from '../../util/registry-fixture.js';
+import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
 import { makeTestEnv } from '../../util/test-env.js';
-
-import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
 
 import '../../../shim/node-self.js';
 
@@ -38,11 +35,11 @@ const snapshot = loadRegistrySnapshotFixture();
 async function envWith(registry: RegistryDatabase, overrides: Partial<Env> = {}): Promise<Env> {
   return makeTestEnv({
     MEMORY_CACHE_SEED:                'registry-notifications',
-    ENVIRONMENT:                      'stage',
+    ENVIRONMENT:                      'test',
     APP_DB:                           registry.db,
     COMET_REGISTRY_ADMIN_TOKENS:      JSON.stringify([
-      { name: 'alice', sha256: await sha256(ADMIN_TOKEN), role: 'admin', notAfter: null },
-      { name: 'bob',   sha256: await sha256(APPROVER),    role: 'admin', notAfter: null },
+      { name: 'alice', sha256: await sha256Hex(ADMIN_TOKEN), role: 'admin', notAfter: null },
+      { name: 'bob',   sha256: await sha256Hex(APPROVER),    role: 'admin', notAfter: null },
     ]),
     COMET_REGISTRY_WEBHOOK_URL:       WEBHOOK,
     REGISTRY_ADMIN_RATE_LIMITER:      { limit: async () => ({ success: true }) },
@@ -84,7 +81,7 @@ async function approved(registry: RegistryDatabase, versionId: string): Promise<
   return { id, actor, createdAt, expiresAt };
 }
 
-type Posted = { url: string, body: WebhookBody };
+type Posted = { url: string, redirect: string, body: WebhookBody };
 
 /*
  * The runtime's fetch, standing in for the webhook's host: a request there is
@@ -101,7 +98,7 @@ function webhook(t: Test, answer: () => Promise<Response> = async () => new Resp
     if (new URL(request.url).hostname !== 'hooks.slack.test') {
       return original(request);
     }
-    posted.push({ url: request.url, body: await request.json() as WebhookBody });
+    posted.push({ url: request.url, redirect: request.redirect, body: await request.json() as WebhookBody });
     return answer();
   }) as typeof globalThis.fetch;
   t.teardown(() => { globalThis.fetch = original; });
@@ -135,7 +132,7 @@ async function seedNext(registry: RegistryDatabase): Promise<string> {
 function summaryOf(changes: VersionChanges): unknown {
   const scopes = (fields: FieldChange[]) => [ ...new Set(fields.map(field => field.scope)) ];
   return {
-    networks: { added: changes.networks.added, removed: changes.networks.removed, changed: scopes(changes.networks.changed).map(Number) },
+    networks: { added: changes.networks.added.map(entry => entry.chainId), removed: changes.networks.removed, changed: scopes(changes.networks.changed).map(Number) },
     markets:  {
       added:    changes.markets.added.map(market => market.scope),
       removed:  changes.markets.removed,
@@ -187,8 +184,9 @@ t.test('an activation answers without waiting for the webhook, and is then poste
   release();
   await Promise.all(tasks);
   t.equal(posted.length, 1, 'which posts one message');
-  const { url, body } = posted[0]!;
+  const { url, redirect, body } = posted[0]!;
   t.equal(url, WEBHOOK, 'to the webhook');
+  t.equal(redirect, 'manual', 'and to no address a redirect names');
 
   type Detail = {
     version:     { id: string, sourceRepository: string, sourceCommitSha: string, snapshotChecksum: string },
@@ -205,7 +203,7 @@ t.test('an activation answers without waiting for the webhook, and is then poste
   });
   t.same(body.registryEvent, {
     kind:            'activate',
-    environment:     'stage',
+    environment:     'test',
     at:              target!.activations[0]!.createdAt,
     actor:           'alice',
     reason:          'switch on the new commit',
@@ -217,7 +215,7 @@ t.test('an activation answers without waiting for the webhook, and is then poste
   }, 'naming the move as its audit row does, the approval it used, and what changed as GET …/changes does');
   t.equal(target!.activations[0]!.id, result.activationId, 'the audit row the answer names');
   t.equal(refOf(target!).checksum, result.registryVersion.checksum, 'of the version the answer switched on');
-  t.match(body.text, `[stage] alice activated registry version ${next} (commit ${snapshot.registryVersion.sourceCommitSha.slice(0, 7)}), replacing ${registry.versionId}, approved by bob. Markets: 0 added, 1 removed, 1 changed, 1 no longer served; networks: 0 added, 1 removed, 1 changed. Reason: "switch on the new commit"`,
+  t.match(body.text, `[test] alice activated registry version ${next} (commit ${snapshot.registryVersion.sourceCommitSha.slice(0, 7)}) at ${target!.activations[0]!.createdAt}, replacing ${registry.versionId}, approved by bob. Markets: 0 added, 1 removed, 1 changed, 1 no longer served; networks: 0 added, 1 removed, 1 changed. Reason: "switch on the new commit"`,
     'and in the words the channel reads');
 });
 
@@ -284,7 +282,7 @@ t.test('the first activation of an environment is posted with nothing before it'
 t.test('a move that changed nothing, or was refused, is not announced', async t => {
   const registry = await activeRegistryDatabase();
   t.teardown(() => registry.dispose());
-  captureLogs(t);
+  const lines = captureLogs(t);
   const next = await seedNext(registry);
   const env  = await envWith(registry);
   const { posted } = webhook(t);
@@ -304,6 +302,7 @@ t.test('a move that changed nothing, or was refused, is not announced', async t 
     t.equal(tasks.length, 0, 'and leaves nothing to announce');
   }
   t.same(posted, [], 'nothing is posted');
+  t.notOk(lines.includes('error: registry notification failed'), 'nor given up');
 });
 
 t.test('with no webhook set, a move is answered and nothing leaves the worker', async t => {
@@ -324,12 +323,12 @@ t.test('with no webhook set, a move is answered and nothing leaves the worker', 
 });
 
 /*
- * A webhook that refuses or fails is the log's to say, and the status's: the
- * command it follows has answered. Neither may name the webhook, whose URL is
- * a credential, in the spelling it was configured in or the one the runtime
- * parses it to — with every scope and level of the log switched on.
+ * A webhook that refuses or fails is the log's to say: the command it follows
+ * has answered. No line may name the webhook, whose URL is a credential, in
+ * the spelling it was configured in or the one the runtime parses it to —
+ * with every scope and level of the log switched on.
  */
-t.test('a webhook that refuses or fails leaves the move answered, the log without its URL, and the status raised', async t => {
+t.test('a webhook that refuses or fails leaves the move answered, and the log saying so without its URL', async t => {
   const registry = await activeRegistryDatabase();
   t.teardown(() => registry.dispose());
   const lines = captureLogs(t);
@@ -351,40 +350,29 @@ t.test('a webhook that refuses or fails leaves the move answered, the log withou
   await Promise.all(refused.tasks);
   t.equal(posted.length, 1, 'once');
   t.ok(lines.includes('error: registry notification failed'), 'and the log says it was not announced');
-
-  const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.ok(status.alerts.includes('notification-failing'), 'the status raises it');
-  t.match(status.notifications, {
-    webhook: 'on',
-    failure: { activationId, approvalId: null, kind: 'activate', versionId: next, status: 404, reason: 'the webhook answered 404' },
-  }, 'naming the move, and what the webhook answered');
+  const refusal = lines[lines.indexOf('error: registry notification failed') + 1]!;
+  t.match(refusal, /requestId: '[0-9a-f-]{36}'/, 'under a requestId');
+  t.ok(refusal.includes(`activationId: '${activationId}'`) && refusal.includes(`versionId: '${next}'`) && refusal.includes('status: 404')
+    && refusal.includes(`reason: 'the webhook answered 404'`), 'naming the move, its version, and what the webhook answered');
 
   answers = async () => { throw new TypeError(`fetch failed: ${WEBHOOK}`); };
   const failed = invocation();
   t.equal((await post(env, `/registry/v1/admin/versions/${registry.versionId}/rollback`, { reason: 'go back' }, failed.execution)).status, 200,
     'a move whose request fails is answered as made too');
   await Promise.all(failed.tasks);
-  t.match((await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus).notifications.failure,
-    { kind: 'rollback', status: null, reason: 'the request failed' }, 'and the status names the move given up last');
-
-  answers = async () => new Response('ok');
-  const sent = invocation();
-  await approved(registry, next);
-  t.equal((await post(env, `/registry/v1/admin/versions/${next}/activate`, { reason: 'once more' }, sent.execution)).status, 200,
-    'once the webhook takes messages again');
-  await Promise.all(sent.tasks);
-  const healthy = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.notOk(healthy.alerts.includes('notification-failing'), 'the next move announced clears the alert');
-  t.equal(healthy.notifications.failure, null, 'and the record');
+  t.equal(posted.length, 2, 'and is not sent again');
+  t.ok(lines.some(line => line.includes(`kind: 'rollback'`) && line.includes('status: null') && line.includes(`reason: 'the request failed'`)),
+    'and the log names the move given up, and why');
 
   t.notOk(lines.some(line => SECRET.test(line)), 'and no line logged names the webhook, in either spelling, nor its path');
 });
 
 /*
- * An approval is announced as it is given, so the channel hears of a change
- * while it can still be stopped, and the move that uses it says whose it was.
+ * An approval is announced once it is given, so the channel most often hears
+ * of a change before it goes live, and the move that uses it says whose it
+ * was.
  */
-t.test('an approval is announced as it is given, and the activation names it', async t => {
+t.test('an approval is announced once it is given, and the activation names it', async t => {
   const registry = await activeRegistryDatabase();
   t.teardown(() => registry.dispose());
   captureLogs(t);
@@ -395,6 +383,7 @@ t.test('an approval is announced as it is given, and the activation names it', a
   const given = invocation();
   const answer = await post(env, `/registry/v1/admin/versions/${next}/approve`, {
     reason: 'read the changes', expectedActiveVersionId: registry.versionId,
+    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
   }, given.execution, APPROVER);
   t.equal(answer.status, 200, 'bob approves the next version');
   const { approval } = await answer.json() as { approval: { id: string, createdAt: string, expiresAt: string } };
@@ -404,7 +393,7 @@ t.test('an approval is announced as it is given, and the activation names it', a
   t.equal(posted.length, 1, 'that posts one message');
   t.match(posted[0]!.body.registryEvent, {
     kind:            'approve',
-    environment:     'stage',
+    environment:     'test',
     at:              approval.createdAt,
     actor:           'bob',
     reason:          'read the changes',
@@ -414,7 +403,7 @@ t.test('an approval is announced as it is given, and the activation names it', a
     approval:        { id: approval.id, actor: 'bob', createdAt: approval.createdAt, expiresAt: approval.expiresAt },
     changes:         { networks: { removed: [ 534352 ] }, markets: { unserved: [ '534352/usdc' ] } },
   }, 'naming the version it approves, the one it was given against, and what switching it on would change');
-  t.match(posted[0]!.body.text, `[stage] bob approved registry version ${next} (commit ${snapshot.registryVersion.sourceCommitSha.slice(0, 7)}) until ${approval.expiresAt}, against ${registry.versionId}. Markets: 0 added, 1 removed, 1 changed, 1 no longer served; networks: 0 added, 1 removed, 1 changed. Reason: "read the changes"`,
+  t.match(posted[0]!.body.text, `[test] bob approved registry version ${next} (commit ${snapshot.registryVersion.sourceCommitSha.slice(0, 7)}) at ${approval.createdAt} until ${approval.expiresAt}, against ${registry.versionId}. Markets: 0 added, 1 removed, 1 changed, 1 no longer served; networks: 0 added, 1 removed, 1 changed. Reason: "read the changes"`,
     'in the words the channel reads');
 
   const switched = invocation();
@@ -427,58 +416,16 @@ t.test('an approval is announced as it is given, and the activation names it', a
 
   const refused = invocation();
   t.equal((await post(env, `/registry/v1/admin/versions/${next}/approve`, {
-    reason: 'again', expectedActiveVersionId: next,
+    reason: 'again', expectedActiveVersionId: next, expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
   }, refused.execution, APPROVER)).status, 409, 'an approval refused — of the version on —');
-  t.equal(refused.tasks.length, 0, 'is not announced');
-});
-
-/*
- * An approval whose message the webhook refuses is raised as a move's is, by
- * the approval: the channel has not heard of a change it could still stop.
- */
-t.test('an approval the webhook refuses is raised by the approval until a later message is sent', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const lines = captureLogs(t);
-  const next  = await seedNext(registry);
-  const env   = await envWith(registry);
-
-  let answers: () => Promise<Response> = async () => new Response(`<p>no_service: ${WEBHOOK}</p>`, { status: 404 });
-  const { posted } = webhook(t, () => answers());
-
-  const refused = invocation();
-  const answer  = await post(env, `/registry/v1/admin/versions/${next}/approve`, {
-    reason: 'read the changes', expectedActiveVersionId: registry.versionId,
-  }, refused.execution, APPROVER);
-  t.equal(answer.status, 200, 'an approval the webhook refuses is answered as given');
-  const { approval } = await answer.json() as { approval: { id: string } };
   await Promise.all(refused.tasks);
-  t.equal(posted.length, 1, 'once');
-
-  const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.ok(status.alerts.includes('notification-failing'), 'the status raises it');
-  t.match(status.notifications, {
-    webhook: 'on',
-    failure: { activationId: null, approvalId: approval.id, kind: 'approve', versionId: next, status: 404, reason: 'the webhook answered 404' },
-  }, 'naming the approval, the version it approves, and what the webhook answered');
-
-  answers = async () => new Response('ok');
-  const sent = invocation();
-  t.equal((await post(env, `/registry/v1/admin/versions/${next}/approve`, {
-    reason: 'read them again', expectedActiveVersionId: registry.versionId,
-  }, sent.execution, APPROVER)).status, 200, 'once the webhook takes messages again');
-  await Promise.all(sent.tasks);
-  const healthy = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.notOk(healthy.alerts.includes('notification-failing'), 'the next approval announced clears the alert');
-  t.equal(healthy.notifications.failure, null, 'and the record');
-
-  t.notOk(lines.some(line => SECRET.test(line)), 'and no line logged names the webhook');
+  t.equal(posted.length, 2, 'is not announced');
 });
 
 t.test('an approval refused is not announced', async t => {
   const registry = await activeRegistryDatabase();
   t.teardown(() => registry.dispose());
-  captureLogs(t);
+  const lines = captureLogs(t);
   const next = await seedNext(registry);
   // a version imported and never validated
   const { versionId: draft } = await seedCandidate(registry.db, snapshot, { versionId: randomUUID(), attempt: 3 });
@@ -486,54 +433,27 @@ t.test('an approval refused is not announced', async t => {
   const { all } = webhook(t);
 
   const on = registry.versionId;
+  // each refused for its own fault alone: a snapshot it names is the version's own, but where a version has none
+  const ofNext  = (await snapshotChecksumOf(registry.db, next))!;
+  const ofOn    = (await snapshotChecksumOf(registry.db, on))!;
+  const ofNone  = 'f'.repeat(64);
   for (const [ what, versionId, body, status ] of [
-    [ 'one without a reason', next, { expectedActiveVersionId: on }, 400 ],
-    [ 'one without expectedActiveVersionId', next, { reason: 'read' }, 400 ],
-    [ 'one with another property', next, { reason: 'read', expectedActiveVersionId: on, ttlSeconds: 60 }, 400 ],
-    [ 'one of a version that does not exist', randomUUID(), { reason: 'read', expectedActiveVersionId: on }, 404 ],
-    [ 'one of a version not validated', draft, { reason: 'read', expectedActiveVersionId: on }, 409 ],
-    [ 'one of the version on', on, { reason: 'again', expectedActiveVersionId: on }, 409 ],
-    [ 'one decided against another version', next, { reason: 'late', expectedActiveVersionId: next }, 409 ],
+    [ 'one without a reason', next, { expectedActiveVersionId: on, expectedSnapshotChecksum: ofNext }, 400 ],
+    [ 'one without expectedActiveVersionId', next, { reason: 'read', expectedSnapshotChecksum: ofNext }, 400 ],
+    [ 'one without expectedSnapshotChecksum', next, { reason: 'read', expectedActiveVersionId: on }, 400 ],
+    [ 'one with another property', next, { reason: 'read', expectedActiveVersionId: on, expectedSnapshotChecksum: ofNext, ttlSeconds: 60 }, 400 ],
+    [ 'one of a version that does not exist', randomUUID(), { reason: 'read', expectedActiveVersionId: on, expectedSnapshotChecksum: ofNone }, 404 ],
+    [ 'one of a version not validated', draft, { reason: 'read', expectedActiveVersionId: on, expectedSnapshotChecksum: ofNone }, 409 ],
+    [ 'one of the version on', on, { reason: 'again', expectedActiveVersionId: on, expectedSnapshotChecksum: ofOn }, 409 ],
+    [ 'one of another snapshot', next, { reason: 'read', expectedActiveVersionId: on, expectedSnapshotChecksum: ofNone }, 409 ],
+    [ 'one decided against another version', next, { reason: 'late', expectedActiveVersionId: next, expectedSnapshotChecksum: ofNext }, 409 ],
   ] as const) {
     const { execution, tasks } = invocation();
     const answer = await post(env, `/registry/v1/admin/versions/${versionId}/approve`, body, execution, APPROVER);
     t.equal(answer.status, status, `${what} answers ${status}`);
-    t.equal(tasks.length, 0, 'and leaves nothing to announce');
+    await Promise.all(tasks);
+    t.same(all, [], 'and announces nothing');
   }
   t.same(all, [], 'and no request leaves the worker');
-});
-
-/*
- * A decision about a token or a collateral takes effect at once and is one
- * admin's (decision-handlers.ts): nothing announces it, whether it is set on
- * its own or a list that changes it is applied.
- */
-t.test('a decision about a token or a collateral is not announced', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const env = await envWith(registry);
-  const { posted } = webhook(t);
-
-  for (const kind of [ TOKEN_POLICIES, DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS ]) {
-    const set = invocation();
-    const decided = await C3Api.fetch(new Request(`https://api.test.local${kind.path(1, kind.subject)}`, {
-      method:  'PATCH',
-      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ [kind.flag]: true, reason: 'decided on its own' }),
-    }), env, set.execution);
-    t.equal(decided.status, 200, `a ${kind.label} decision is set`);
-
-    // the list as exported, with the decision just set reversed
-    const exported = await (await get(env, kind.list.export)).json() as Record<string, unknown>;
-    const rows     = exported[kind.list.key] as Array<Record<string, unknown>>;
-    const reversed = { ...exported, reason: 'reversed by a list', [kind.list.key]: rows.map(row => (
-      Object.entries(kind.subject).every(([ name, address ]) => String(row[name]).toLowerCase() === address) ? { ...row, [kind.flag]: false } : row
-    )) };
-    const applied = invocation();
-    const answer  = await post(env, kind.list.apply, reversed, applied.execution);
-    t.equal(answer.status, 200, 'and reversed by a list applied');
-    t.match(await answer.json(), { summary: { changed: 1 } }, 'which changes it');
-    await Promise.allSettled([ ...set.tasks, ...applied.tasks ]);
-  }
-  t.same(posted, [], 'and nothing of either is posted to the webhook');
+  t.notOk(lines.includes('error: registry notification failed'), 'nor is any given up');
 });

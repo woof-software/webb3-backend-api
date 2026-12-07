@@ -2,7 +2,10 @@ import t from 'tap';
 
 import { randomUUID } from 'node:crypto';
 
+import { createTestHarness } from 'wrangler';
+
 import { registryConfig } from '../../../src/registry/config.js';
+import { activationStatements } from '../../../src/registry/repository.js';
 import type { Env } from '../../../entrypoint.js';
 import {
   Row,
@@ -11,36 +14,14 @@ import {
   changedRows,
   foreignKeyViolations,
   insertRow,
+  insertStatement,
 } from '../../util/d1.js';
-import { count } from '../../util/registry-admin.js';
 import {
   loadRegistrySnapshotFixture,
   seedCandidate,
   sha256Hex,
 } from '../../util/registry-fixture.js';
-import { registryHarness } from '../../util/registry-harness.js';
-import type { Move, Scope } from '../../util/registry-rows.js';
-import {
-  NOW,
-  activate,
-  activationBatch,
-  activeVersionId,
-  address,
-  baseAssetRow,
-  collateralAssetRow,
-  hex,
-  insertCandidate,
-  marketRow,
-  networkRow,
-  priceExceptionRow,
-  recordChecks,
-  rewardAssetRow,
-  run,
-  setStatus,
-  tokenRow,
-  validate,
-  versionRow,
-} from '../../util/registry-rows.js';
+import { registryWorker } from '../../util/registry-worker.js';
 
 /*
  * Runs the worker from wrangler.toml in real workerd with local D1, KV, and
@@ -48,7 +29,21 @@ import {
  * migrations, then checks that migration 0001 enforces the registry
  * invariants in the database itself rather than in application code.
  */
-const { server, freshEnv } = await registryHarness();
+const server = createTestHarness({ workers: [ registryWorker() ] });
+
+t.before(async () => {
+  await server.listen();
+});
+t.teardown(() => server.close());
+
+async function freshEnv(): Promise<Env> {
+  await server.reset();
+  const env = await server.getWorker<Env>().getEnv();
+  await applyMigrations(env.APP_DB);
+  return env;
+}
+
+const NOW = '2026-09-17T00:00:00.000Z';
 
 const APPLICATION_TABLES = [
   'registry_versions',
@@ -65,18 +60,205 @@ const APPLICATION_TABLES = [
   'registry_approvals',
   'sync_runs',
   'sync_run_items',
-  'token_policies',
-  'token_policy_events',
-  'deprecated_collaterals',
-  'deprecated_collateral_events',
-  'hidden_collaterals',
-  'hidden_collateral_events',
 ];
 
 const NOT_IMPORTING = { message: /registry version is not importing/ };
 const CHECK_FAILED = { message: /CHECK constraint failed/ };
 const UNIQUE_FAILED = { message: /UNIQUE constraint failed/ };
 const FOREIGN_KEY_FAILED = { message: /FOREIGN KEY constraint failed/ };
+
+const hex = (seed: string, length: number) => sha256Hex(seed).slice(0, length);
+const address = (seed: string) => `0x${hex(seed, 40)}`;
+
+/*
+ * Minimal valid rows; tests override single columns to probe one constraint.
+ */
+type Scope = { registry_version_id: string, network_id: string };
+
+function versionRow(id: string, overrides: Row = {}): Row {
+  return {
+    id,
+    source_repository: 'compound-foundation/comet',
+    source_commit_sha: hex(`commit:${id}`, 40),
+    source_checksum:   sha256Hex(`source:${id}`),
+    attempt:           1,
+    status:            'importing',
+    created_at:        NOW,
+    created_by:        'test',
+    ...overrides,
+  };
+}
+
+function networkRow(scope: Scope, chainId: number, overrides: Row = {}): Row {
+  return {
+    id:                   scope.network_id,
+    registry_version_id:  scope.registry_version_id,
+    chain_id:             chainId,
+    upstream_network_key: `chain${chainId}`,
+    canonical_name:       `chain-${chainId}`,
+    display_name:         `Chain ${chainId}`,
+    metadata:             '{}',
+    ...overrides,
+  };
+}
+
+function marketRow(id: string, scope: Scope, overrides: Row = {}): Row {
+  return {
+    id,
+    ...scope,
+    deployment_key:         'usdc',
+    display_name:           'USDC',
+    contract_name:          'cUSDCv3',
+    creation_block:         1,
+    status:                 'enabled',
+    collateral_value_quote: 'usd',
+    ...overrides,
+  };
+}
+
+function tokenRow(id: string, scope: Scope, overrides: Row = {}): Row {
+  return {
+    id,
+    ...scope,
+    address:  address(`token:${id}`),
+    symbol:   'TKN',
+    name:     'Token',
+    decimals: 18,
+    ...overrides,
+  };
+}
+
+function baseAssetRow(scope: Scope, marketId: string, tokenId: string, overrides: Row = {}): Row {
+  return {
+    ...scope,
+    market_id:           marketId,
+    token_id:            tokenId,
+    role:                'base',
+    price_feed_address:  address('feed:base'),
+    price_feed_decimals: 8,
+    display_name:        'USD Coin',
+    is_wrapped_native:   0,
+    ...overrides,
+  };
+}
+
+function collateralAssetRow(scope: Scope, marketId: string, tokenId: string, overrides: Row = {}): Row {
+  return {
+    ...scope,
+    market_id:           marketId,
+    token_id:            tokenId,
+    role:                'collateral',
+    asset_index:         0,
+    price_feed_address:  address('feed:collateral'),
+    price_feed_decimals: 8,
+    ...overrides,
+  };
+}
+
+function rewardAssetRow(scope: Scope, marketId: string, tokenId: string, overrides: Row = {}): Row {
+  return {
+    ...scope,
+    market_id:           marketId,
+    token_id:            tokenId,
+    role:                'reward',
+    price_feed_address:  address('feed:reward'),
+    price_feed_decimals: 8,
+    price_feed_quote:    'usd',
+    ...overrides,
+  };
+}
+
+function priceExceptionRow(scope: Scope, overrides: Row = {}): Row {
+  return {
+    ...scope,
+    price_feed_address: address('feed:broken'),
+    kind:               'zero_price',
+    provenance:         'reviewed in test',
+    ...overrides,
+  };
+}
+
+type Candidate = Scope & { marketId: string, baseTokenId: string, collateralTokenId: string };
+
+async function insertCandidate(db: D1Database, versionId: string = randomUUID(), chainId: number = 1, version: Row = {}): Promise<Candidate> {
+  const scope = { registry_version_id: versionId, network_id: randomUUID() };
+  const marketId = randomUUID();
+  const baseTokenId = randomUUID();
+  const collateralTokenId = randomUUID();
+  await db.batch([
+    insertStatement(db, 'registry_versions', versionRow(versionId, version)),
+    insertStatement(db, 'registry_networks', networkRow(scope, chainId)),
+    insertStatement(db, 'markets', marketRow(marketId, scope)),
+    insertStatement(db, 'tokens', tokenRow(baseTokenId, scope)),
+    insertStatement(db, 'tokens', tokenRow(collateralTokenId, scope)),
+    insertStatement(db, 'market_assets', baseAssetRow(scope, marketId, baseTokenId)),
+  ]);
+  return { ...scope, marketId, baseTokenId, collateralTokenId };
+}
+
+async function recordChecks(db: D1Database, versionId: string, attempt: number, outcomes: boolean[]): Promise<void> {
+  await db.batch(outcomes.map((passed, index) => insertStatement(db, 'validation_results', {
+    registry_version_id: versionId,
+    validation_attempt:  attempt,
+    check_name:          `check-${index}`,
+    scope:               'global',
+    passed:              passed ? 1 : 0,
+    details:             '{}',
+    created_at:          NOW,
+  })));
+}
+
+async function setStatus(db: D1Database, versionId: string, status: 'validated' | 'invalid'): Promise<D1Result> {
+  if (status === 'validated') {
+    return db
+      .prepare(`UPDATE registry_versions SET status = 'validated', snapshot_checksum = ?1, validated_at = ?2 WHERE id = ?3`)
+      .bind(sha256Hex(`snapshot:${versionId}`), NOW, versionId)
+      .run();
+  }
+  return db.prepare(`UPDATE registry_versions SET status = 'invalid' WHERE id = ?1`).bind(versionId).run();
+}
+
+async function validate(db: D1Database, versionId: string): Promise<void> {
+  await recordChecks(db, versionId, 1, [ true ]);
+  await setStatus(db, versionId, 'validated');
+}
+
+/*
+ * The registry's own activation batch: an audit event and the pointer
+ * change, each written only when the pointer differs from the target. It is
+ * sent as it is, without the checks activateVersion makes before it, because
+ * what refuses a version that is not validated, or a move nobody approved,
+ * has to be the schema. A move is made by test-admin at NOW, with no
+ * approval, unless it says otherwise.
+ */
+type Move = { actor?: string, at?: string, approvalId?: string | null };
+
+function activationBatch(
+  db: D1Database,
+  versionId: string,
+  action: 'activate' | 'rollback' = 'activate',
+  { actor = 'test-admin', at = NOW, approvalId = null }: Move = {},
+): D1PreparedStatement[] {
+  return activationStatements(db, { activationId: randomUUID(), versionId, action, actor, reason: 'test', at, approvalId });
+}
+
+async function activate(db: D1Database, versionId: string, action: 'activate' | 'rollback' = 'activate', move: Move = {}): Promise<number[]> {
+  const results = await db.batch(activationBatch(db, versionId, action, move));
+  return results.map(changedRows);
+}
+
+async function activeVersionId(db: D1Database): Promise<string | null> {
+  return db.prepare('SELECT active_version_id FROM registry_state').first<string | null>('active_version_id');
+}
+
+async function count(db: D1Database, table: string, where: string = '1 = 1', ...bindings: unknown[]): Promise<number> {
+  const value = await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`).bind(...bindings).first<number>('n');
+  return value ?? 0;
+}
+
+async function run(db: D1Database, sql: string, ...bindings: unknown[]): Promise<D1Result> {
+  return db.prepare(sql).bind(...bindings).run();
+}
 
 // the settings the registry reads from the environment, by the names wrangler.toml sets them under
 const REGISTRY_SETTINGS = [
@@ -153,8 +335,6 @@ t.test('migration 0001 creates strict tables and an empty active pointer', async
     `SELECT name FROM sqlite_schema WHERE type = 'index' AND sql LIKE '%WHERE%' ORDER BY name`
   ).all<{ name: string }>();
   t.same((partialIndexes.results ?? []).map(index => index.name), [
-    'deprecated_collaterals_marked',
-    'hidden_collaterals_marked',
     'market_assets_collateral_index',
     'market_assets_single_base',
     'market_assets_single_reward',
@@ -162,8 +342,7 @@ t.test('migration 0001 creates strict tables and an empty active pointer', async
     'markets_slug_per_network',
     'registry_activations_one_per_approval',
     'sync_runs_only_one_running',
-    'token_policies_strategic',
-  ], 'partial indexes exist');
+  ], 'partial unique indexes exist');
 
   const added = await db.prepare(
     `SELECT name FROM pragma_table_info('markets') WHERE name = 'reviewed'
@@ -195,6 +374,8 @@ t.test('migration 0001 creates strict tables and an empty active pointer', async
      )`
   ).all<{ name: string }>();
   t.equal((approvals.results ?? []).length, 4, 'migration 0011 adds approvals, and what an activation needs');
+  const ordered = await db.prepare(`SELECT name FROM pragma_table_info('registry_approvals') WHERE name = 'moves_seen'`).all<{ name: string }>();
+  t.equal((ordered.results ?? []).length, 1, 'and 0012 the order of approvals and moves');
 
   const state = await db.prepare('SELECT singleton_id, active_version_id FROM registry_state').all();
   t.same(
@@ -762,15 +943,24 @@ t.test('sync runs keep one running job and consistent checkpoints', async t => {
   await t.resolves(() => insertRow(db, 'sync_runs', syncRun()), 'a new run may start after the previous one completes');
 });
 
-// a minute of the day the moves below are made in, so that what is later is later
-const minute = (n: number) => `2026-09-17T00:${String(n).padStart(2, '0')}:00.000Z`;
+/*
+ * A minute of the day the moves below are made in, so that what is later is
+ * later: two days ahead, so that an approval in force at these instants is
+ * in force by the database's clock too, which migration 0012 also asks.
+ */
+const DAY    = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+const minute = (n: number) => `${DAY}T00:${String(n).padStart(2, '0')}:00.000Z`;
 
 /*
  * An approval as a row: of a validated version by its checksum, by bob,
- * given at minute 0 while nothing was on, and in force for the hour.
+ * given at minute 0 while nothing was on, and in force for the hour. Once
+ * migration 0012 is there it keeps the newest move written before it, as
+ * approveVersion has the database fill it in.
  */
 async function approve(db: D1Database, versionId: string, overrides: Row = {}): Promise<string> {
   const id = randomUUID();
+  const ordered = await db.prepare(`SELECT 1 FROM pragma_table_info('registry_approvals') WHERE name = 'moves_seen'`).first() !== null;
+  const seen = ordered ? { moves_seen: await db.prepare(`SELECT coalesce(max(rowid), 0) AS seen FROM registry_activations`).first<number>('seen') } : {};
   await insertRow(db, 'registry_approvals', {
     id,
     registry_version_id: versionId,
@@ -780,6 +970,7 @@ async function approve(db: D1Database, versionId: string, overrides: Row = {}): 
     reason:              'reviewed',
     created_at:          minute(0),
     expires_at:          minute(59),
+    ...seen,
     ...overrides,
   });
   return id;
@@ -881,6 +1072,78 @@ t.test('once an environment has an approval, an activation needs one it may use'
   t.same((await db.prepare(`SELECT approval_id FROM registry_activations ORDER BY rowid`).all()).results,
     [ { approval_id: null }, { approval_id: good }, { approval_id: null }, { approval_id: fresh } ], 'each move names what it used');
   t.same(await foreignKeyViolations(db), [], 'no foreign key violations');
+});
+
+/*
+ * "Overtaken" is the order the database wrote the approval and the move in,
+ * not the instants their Workers gave them: an activation takes its instant
+ * before it picks its approval and writes, and an approval given between the
+ * two carries a later one than the move written after it.
+ */
+t.test('an approval is overtaken by a move of its version written after it, whatever their instants', async t => {
+  const { APP_DB: db } = await freshEnv();
+  const [ first, second ] = await threeVersions(db);
+  t.same(await activate(db, first, 'activate', { at: minute(1) }), [ 1, 1 ], 'the first version is on, from before approvals');
+
+  const used   = await approve(db, second, { active_version_id: first, created_at: minute(2) });
+  // carol's approval is written before the activation below, though at a later instant than the one it takes
+  const between = await approve(db, second, { active_version_id: first, created_at: minute(5), actor: 'carol' });
+  t.same(await activate(db, second, 'activate', { at: minute(4), approvalId: used }), [ 1, 1 ], 'the second is switched on');
+  t.same(await activate(db, first, 'rollback', { at: minute(6) }), [ 1, 1 ], 'and rolled back from');
+  await t.rejects(() => activate(db, second, 'activate', { at: minute(7), approvalId: between }), APPROVAL_REQUIRED,
+    'the approval written before that activation does not switch its version on again');
+  const fresh = await approve(db, second, { active_version_id: first, created_at: minute(7), actor: 'carol' });
+  t.same(await activate(db, second, 'activate', { at: minute(8), approvalId: fresh }), [ 1, 1 ], 'a new one does');
+  t.same(await foreignKeyViolations(db), [], 'no foreign key violations');
+});
+
+/*
+ * An activation is recorded at the instant its Worker decided it, a moment
+ * before the write. Its approval has to be in force by the database's clock
+ * as well, at the write, whatever instant the activation names.
+ */
+t.test('an approval past its expiry by the database\'s clock lets nothing through', async t => {
+  const { APP_DB: db } = await freshEnv();
+  const [ first, second ] = await threeVersions(db);
+  t.same(await activate(db, first, 'activate', { at: minute(1) }), [ 1, 1 ], 'the first version is on, from before approvals');
+
+  // given an hour ago for half an hour, and an activation decided inside that half hour
+  const hourAgo = Date.now() - 3_600_000;
+  const instant = (ms: number) => new Date(hourAgo + ms).toISOString();
+  const lapsed  = await approve(db, second, { active_version_id: first, created_at: instant(0), expires_at: instant(1_800_000) });
+  await t.rejects(() => activate(db, second, 'activate', { at: instant(60_000), approvalId: lapsed }), APPROVAL_REQUIRED,
+    'an activation is refused once its approval has expired by the database\'s clock');
+  t.equal(await count(db, 'registry_activations'), 1, 'it is not recorded');
+  t.equal(await activeVersionId(db), first, 'and the pointer has not moved');
+
+  const inForce = await approve(db, second, { active_version_id: first, created_at: instant(0), expires_at: minute(59) });
+  t.same(await activate(db, second, 'activate', { at: instant(60_000), approvalId: inForce }), [ 1, 1 ],
+    'while one still in force is taken, with the same instant');
+});
+
+/*
+ * The last activation of the version on is the one the database wrote last,
+ * not the one with the latest instant: Workers' clocks need not agree, and a
+ * move can carry an earlier instant than one written before it.
+ */
+t.test('a rollback goes back from the activation written last, whatever the instants of the moves', async t => {
+  const { APP_DB: db } = await freshEnv();
+  const [ first, second, third ] = await threeVersions(db);
+  const switchOn = async (versionId: string, replacing: string | null, at: number) => {
+    const approvalId = await approve(db, versionId, { active_version_id: replacing });
+    t.same(await activate(db, versionId, 'activate', { at: minute(at), approvalId }), [ 1, 1 ], `${versionId} is switched on, at minute ${at}`);
+  };
+
+  await switchOn(first, null, 1);
+  await switchOn(second, first, 10);
+  await switchOn(third, second, 11);
+  // the second again, in place of the newer third, written last at an earlier instant than its activation before
+  await switchOn(second, third, 5);
+  await t.rejects(() => activate(db, first, 'rollback', { at: minute(12) }), RESTORES,
+    'what its activation before replaced is not restored');
+  await t.rejects(() => activate(db, third, 'rollback', { at: minute(12) }), RESTORES,
+    'nor what its last one replaced, a newer version');
+  t.equal(await activeVersionId(db), second, 'the second stays on');
 });
 
 /*
@@ -1064,4 +1327,42 @@ t.test('migration 0011 keeps the moves of the release before it, until the first
     'and its rollback is held to the rule: not to a version the one on did not replace');
   t.same(await moved(released(first, 'rollback', minute(8))), [ 1, 1 ],
     'while one step back, to the version the one on replaced, still goes through');
+});
+
+/*
+ * Migration 0012 applies over the approvals and moves made before it. An
+ * approval written before it, or after it without moves_seen, keeps 0: any
+ * move ever made onto its version overtakes it, which refuses on the safe
+ * side, and one of a version never on is still taken.
+ */
+t.test('migration 0012 orders the approvals made before it on the safe side', async t => {
+  await server.reset();
+  const { APP_DB: db } = await server.getWorker<Env>().getEnv();
+  await applyMigrations(db, undefined, { through: '0011' });
+
+  const [ first, second, third ] = await threeVersions(db);
+  t.same(await activate(db, first, 'activate', { at: minute(1) }), [ 1, 1 ], 'the first version is on');
+  const toSecond = await approve(db, second, { active_version_id: first, created_at: minute(2) });
+  t.same(await activate(db, second, 'activate', { at: minute(3), approvalId: toSecond }), [ 1, 1 ], 'the second is switched on');
+  t.same(await activate(db, first, 'rollback', { at: minute(4) }), [ 1, 1 ], 'and rolled back from');
+  const again = await approve(db, second, { active_version_id: first, created_at: minute(5) });
+  const never = await approve(db, third, { active_version_id: first, created_at: minute(5) });
+
+  await applyMigration(db, '0012_registry_approval_order.sql');
+  t.same((await db.prepare(`SELECT moves_seen FROM registry_approvals ORDER BY rowid`).all()).results,
+    [ { moves_seen: 0 }, { moves_seen: 0 }, { moves_seen: 0 } ], 'the approvals made before it keep 0');
+  await t.rejects(() => activate(db, second, 'activate', { at: minute(6), approvalId: again }), APPROVAL_REQUIRED,
+    'one of a version switched on before is overtaken, on the safe side');
+
+  // an approval written with no moves_seen, which the default gives 0
+  const released = randomUUID();
+  await run(db,
+    `INSERT INTO registry_approvals (id, registry_version_id, snapshot_checksum, active_version_id, actor, reason, created_at, expires_at)
+     VALUES (?1, ?2, ?3, ?4, 'bob', 'reviewed', ?5, ?6)`,
+    released, second, sha256Hex(`snapshot:${second}`), first, minute(6), minute(59));
+  await t.rejects(() => activate(db, second, 'activate', { at: minute(7), approvalId: released }), APPROVAL_REQUIRED,
+    'and so is one written after it with no moves_seen');
+  t.same(await activate(db, third, 'activate', { at: minute(8), approvalId: never }), [ 1, 1 ],
+    'while one of a version never on is taken');
+  t.same(await foreignKeyViolations(db), [], 'no foreign key violations');
 });

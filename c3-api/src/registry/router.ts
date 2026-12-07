@@ -1,18 +1,18 @@
+import * as jsonRpc from '../../lib/json-rpc.js';
+
 import { corsHeaders } from '../http/cors.js';
-import { ApiError, ApiErrorCode, failureResponse } from '../http/errors.js';
-import { knownFailure } from '../http/failures.js';
+import { ApiError, ApiErrorCode, failureResponse, isApiError, nodeUnavailable } from '../http/errors.js';
 
 import type * as Evaluator from '../evaluator.js';
 
 import { routeAdmin } from './admin-router.js';
-import type { CachedSnapshot } from './cache.js';
+import type { CacheDeps, CachedSnapshot } from './cache.js';
 import { activeSnapshot, cacheDepsOf, isUnreachable, versionSnapshot, warmSnapshot } from './cache.js';
-import { readMarks } from './collateral-decisions.js';
-import { recordDecisions } from './decision-records.js';
 import { RegistryErrorCode, isRegistryError } from './errors.js';
 import { RegistryContext } from './handlers.js';
 import { notifyRegistryEvent } from './notifications.js';
 import { routePublic } from './public-router.js';
+import { isRegistryUnavailable, unavailableError } from './request-catalog.js';
 import { registryHeaders } from './version-headers.js';
 
 /*
@@ -39,10 +39,51 @@ function isRegistryPath(pathname: string): boolean {
  * Whether a registry path is an administrative one, which decides both the
  * router that answers it and the CORS headers it answers with. It is matched
  * as a prefix, so anything that only starts like an administrative path is
- * answered as one: without CORS headers, and after the address limiter.
+ * answered as one: over https alone, without CORS headers, and after the
+ * address limiter.
  */
 function isAdminPath(pathname: string): boolean {
   return pathname.startsWith(`${PREFIX}/admin`);
+}
+
+/*
+ * This machine, as a URL names it: a worker run with `wrangler dev`, and the
+ * one the tests run in workerd, are reached over plain http at one of these.
+ * A request through Cloudflare's edge names the worker's own host instead.
+ */
+const LOOPBACK_HOSTS = new Set([ 'localhost', '127.0.0.1', '[::1]' ]);
+
+/*
+ * The administrative API takes requests over https alone. One that came over
+ * plain http is refused before anything else is done with it — before its
+ * preflight is answered, before its address spends anything of its budget,
+ * and before its token is read — whatever its path, one no route takes too.
+ * The scheme is that of the URL the request was sent to: Cloudflare invokes
+ * the worker over either, and on workers.dev nothing refuses http before it.
+ * On a custom domain, a zone that redirects http itself answers before the
+ * worker runs (REGISTRY_RUNBOOK.md, "Before you start").
+ *
+ * It is refused, never redirected. Its token has crossed the network in
+ * clear text by then, and a redirect would have the client send it again,
+ * and let a script given the wrong URL go on working, sending its token in
+ * the clear with every request. A refusal fails that script at its first
+ * request, and the token is dropped as one that may have leaked
+ * (REGISTRY_RUNBOOK.md, "The admin tokens"). The line logged for it names the
+ * scheme, which tells it from every other 403: a request that came in the
+ * clear, whose token, if it carried one, is to be dropped. A worker on this
+ * machine is reached over http alone, and takes it.
+ */
+function httpsRefusal(url: URL): ApiError | null {
+  if (url.protocol === 'https:' || LOOPBACK_HOSTS.has(url.hostname)) {
+    return null;
+  }
+  return new ApiError(
+    'FORBIDDEN',
+    `the administrative API takes requests over https only`,
+    { code: 'HTTPS_REQUIRED' },
+    {},
+    { scheme: url.protocol },
+  );
 }
 
 /*
@@ -52,6 +93,16 @@ function isAdminPath(pathname: string): boolean {
  */
 function withoutTrailingSlash(pathname: string): string {
   return pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+}
+
+/*
+ * The cache one request reads the active version through. It is built per
+ * request and asked at most once, so two handlers of one response cannot be
+ * served different versions.
+ */
+function activeReader(deps: CacheDeps): () => Promise<CachedSnapshot | null> {
+  let pending: Promise<CachedSnapshot | null> | null = null;
+  return () => pending ??= activeSnapshot(deps);
 }
 
 /*
@@ -100,49 +151,31 @@ const ERROR_STATUS: Record<RegistryErrorCode, ApiErrorCode> = {
 };
 
 /*
- * A release that reached an environment before its token policy, deprecated
- * collateral or hidden collateral migration finds those tables missing. The
- * remedy is known and is an operator's, so it is said, rather than answered
- * as an internal error only the logs explain. Any other table missing is a
- * fault like the rest, and stays a 500.
- */
-function missingSchema(error: unknown): boolean {
-  return /no such table: (token_polic|deprecated_collateral|hidden_collateral)/i.test(String(error));
-}
-
-/*
  * What a failure means to a client, or null for a fault the client is told
- * nothing about: what it means on every route (knownFailure), and what only
- * the registry's routes read into it. A registry error keeps its own code in
- * `details.code`, under the class of answer in `error.code`.
+ * nothing about. A registry error keeps its own code in `details.code`, under
+ * the class of answer in `error.code`.
  */
 function asApiError(error: unknown): ApiError | null {
+  if (isApiError(error)) {
+    return error;
+  }
   if (isRegistryError(error)) {
     return new ApiError(ERROR_STATUS[error.code], error.message, { code: error.code });
   }
-  const known = knownFailure(error);
-  if (known !== null) {
-    return known;
+  if (isRegistryUnavailable(error)) {
+    return unavailableError(error);
+  }
+  // a node provider that did not serve a call no registry code names: a 503, as on every route
+  if (jsonRpc.isNotServed(error)) {
+    return nodeUnavailable(error);
   }
   /*
    * A database that could not be reached, wherever a route read it, is the
    * registry being unavailable: a 503 whichever route found out. One that
    * answered with a fault is not this, and stays a 500.
-   *
-   * The legacy routes do not read this into a message. They read D1 only
-   * through the request catalog, which raises an outage as
-   * RegistryUnavailable; what else fails them — KV, Tally, a computation —
-   * may say `unavailable` or `timed out` of itself, as `KV GET failed: 503
-   * Service Unavailable` does, and stays a 500 there.
    */
   if (isUnreachable(error)) {
     return new ApiError('UPSTREAM_UNAVAILABLE', `a service the registry depends on did not answer`);
-  }
-  if (missingSchema(error)) {
-    return new ApiError(
-      'UPSTREAM_UNAVAILABLE',
-      `the database is missing tables this release needs: apply the D1 migrations to this environment`,
-    );
   }
   return null;
 }
@@ -154,29 +187,66 @@ function withHeaders(response: Response, headers: Record<string, string>): Respo
   return response;
 }
 
+/*
+ * That no cache may keep the answer, a browser's own included. An
+ * administrative answer tells the registry's state and the names of the
+ * people who changed it. A shared cache does not keep an answer to a request
+ * with `Authorization` unless told it may, but a browser's own cache does,
+ * and an answer to a request without one, such as a 404 for a path no route
+ * takes, may be kept by either. It is `no-store` that keeps an answer out of
+ * a cache. `Pragma: no-cache` goes beside it, never in its place, for the
+ * HTTP/1.0 caches that look for it: HTTP gave it a meaning on a request
+ * alone, never on an answer (RFC 9111, section 5.4).
+ */
+const NOT_STORED: Record<string, string> = {
+  'Cache-Control': 'no-store',
+  'Pragma':        'no-cache',
+};
+
+/*
+ * What every answer of a kind of registry route carries, whatever it says,
+ * its preflight and its errors included: the CORS headers of the route, and
+ * on an administrative one, that nothing may keep it. A public read decides
+ * its own caching, by the version it served.
+ */
+function routeHeaders(route: 'admin' | 'public', options: { preflight?: boolean } = {}): Record<string, string> {
+  return { ...corsHeaders(route, options), ...(route === 'admin' ? NOT_STORED : {}) };
+}
+
 async function routeRegistry(
   request: Request,
-  // the request's context, with the id the entrypoint gave it, which its error answer and its log lines carry
-  { env, debug, waitUntil, requestId }: Evaluator.Context & { requestId: string },
+  /*
+   * The request's context, with the id the entrypoint gave it, which its
+   * error answer and its log lines carry, and where to hand what is left to
+   * finish once it has answered: the runtime then keeps it running.
+   */
+  { env, debug, requestId, defer }: Evaluator.Context & { requestId: string, defer: (task: Promise<void>) => void },
 ): Promise<Response> {
-  const pathname = withoutTrailingSlash(new URL(request.url).pathname);
+  const url      = new URL(request.url);
+  const pathname = withoutTrailingSlash(url.pathname);
   const route    = isAdminPath(pathname) ? 'admin' : 'public';
 
+  // an administrative request over plain http is answered with its refusal alone, its preflight too
+  const insecure = route === 'admin' ? httpsRefusal(url) : null;
+  if (insecure !== null) {
+    return failureResponse(insecure, insecure, { requestId, pathname, debug, label: 'registry route', headers: routeHeaders(route) });
+  }
   if (request.method === 'OPTIONS') {
     // administrative routes answer no CORS headers, so a preflight there
     // tells a browser nothing it could use
-    return withHeaders(new Response(null, { status: 204 }), corsHeaders(route, { preflight: true }));
+    return withHeaders(new Response(null, { status: 204 }), routeHeaders(route, { preflight: true }));
   }
-  const cors = corsHeaders(route);
+  const headers = routeHeaders(route);
 
-  const deps = { ...cacheDepsOf(env, debug), defer: waitUntil };
+  const deps = cacheDepsOf(env, debug);
+  const read = activeReader(deps);
   // the active version a handler has read: a public answer that fails after that names it
   let served: CachedSnapshot | null = null;
   const context: RegistryContext = {
     db:      env.APP_DB,
     requestId,
     debug,
-    active:  async () => (served = await activeSnapshot(deps)),
+    active:  async () => (served = await read()),
     version: versionId => versionSnapshot(deps, versionId),
     /*
      * Warming is an optimization, and an optimization may not fail a command
@@ -190,10 +260,8 @@ async function routeRegistry(
         debug.warn(`registry snapshot not warmed`, { versionId, error });
       }
     },
-    marks:   () => readMarks(deps),
-    record:  kind => recordDecisions(kind, deps),
     // a task the runtime sees through after the answer: the command never waits on the webhook
-    notify:  event => waitUntil(notifyRegistryEvent(env, event, { debug, requestId })),
+    notify: event => defer(notifyRegistryEvent(env, event, { debug, requestId })),
   };
 
   try {
@@ -203,14 +271,14 @@ async function routeRegistry(
     if (response === null) {
       throw new ApiError('NOT_FOUND', `no registry route matches ${pathname}`);
     }
-    return withHeaders(response, cors);
+    return withHeaders(response, headers);
   } catch (error) {
     return failureResponse(asApiError(error), error, {
       requestId,
       pathname,
       debug,
       label:   'registry route',
-      headers: { ...cors, ...(route === 'public' && served !== null ? servedHeaders(served) : {}) },
+      headers: { ...headers, ...(route === 'public' && served !== null ? servedHeaders(served) : {}) },
     });
   }
 }

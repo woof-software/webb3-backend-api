@@ -27,12 +27,7 @@ Cache-Control:    no-store
 A client that must not act on an older version refuses such a response; one
 that only reads can use it. How long that is allowed is per environment, and
 a `503` with the code `UPSTREAM_UNAVAILABLE` is the answer once the window has
-passed. These endpoints and the registry's own fail the same way, with one
-exception. `/registry/v1/active` and the market reads under
-`/registry/v1/networks/{chain_id}/markets` mark every collateral with the
-deprecated and the hidden collateral decisions, and when the database cannot
-be reached they use the ones the API last recorded: with either kind not
-recorded, they answer `503` inside the window too (see `/registry/v1/active`).
+passed. These endpoints and the registry's own fail the same way.
 
 Testnets are not served: the registry imports mainnets only. A request that
 names one is answered `400` in the [envelope](#errors), with the code
@@ -106,15 +101,12 @@ summaries, their history, the rewards routes and `/account/{address}/rewards`
   leave that collateral out, and `collaterals` says which it was.
 - `error`: the base asset could not be priced, or — for the rewards routes —
   a price the rewards are valued in: the reward token's, the base asset's, or
-  the USD price a base-quoted reward is converted with. The base asset is
-  priced through the base feed the registry version names, and where that
-  one reverts, through the feed the market's Comet names at the block, so
-  its price fails only where neither answers. `/summary` still reports every
-  field that does not need a price that failed — the section on `/summary`
-  below says which — and its `total_collateral_value` leaves out a
-  collateral that could not be priced, as in `partially`. Elsewhere — on the
-  other routes, and on each such day of a history — only what identifies the
-  market is reported, with the node's message:
+  the USD price a base-quoted reward is converted with. `/summary` still
+  reports every field that does not need a price that failed — the section
+  on `/summary` below says which — and its `total_collateral_value` leaves
+  out a collateral that could not be priced, as in `partially`. Elsewhere —
+  on the other routes, and on each such day of a history — only what
+  identifies the market is reported, with the node's message:
 
 ```json
 { "chain_id": 1, "comet": { "address": "0xe85d…9293" }, "status": "error", "message": "execution reverted" }
@@ -123,26 +115,13 @@ summaries, their history, the rewards routes and `/account/{address}/rewards`
 `/market/{network}/{address}/rewards/summary` names no market in its answer,
 so its `error` is `{ "status": "error", "message": … }` alone.
 
-`/account/{address}/rewards` also answers a market as `error` when its
-rewards contract pays another token than the one the registry version
-describes: what the account is owed is an amount of the token paid, and
-reading it as the described one would scale, price and name it wrongly. A
-version imported from the rewards contract describes the very token it pays,
-which CometRewards sets once, so this guards against a version that was not.
-The market stays so until a version describing the token paid is active:
-
-```json
-{ "chain_id": 1, "comet": { "address": "0xc3d6…cdc3" }, "status": "error", "message": "the rewards contract pays 0x…, not the COMP the registry version describes" }
-```
-
-A summary lists every collateral with its own status, before what it says of
-the collateral's token ([Collateral tokens](#collateral-tokens)):
+A summary lists every collateral with its own status:
 
 ```json
 "status": "partially",
 "collaterals": [
-  { "address": "0xc00e…6888", "symbol": "COMP",  "status": "success", … },
-  { "address": "0x57f5…7812", "symbol": "wUSDM", "status": "error", "message": "execution reverted", … }
+  { "address": "0xc00e…6888", "symbol": "COMP",  "status": "success" },
+  { "address": "0x57f5…7812", "symbol": "wUSDM", "status": "error", "message": "execution reverted" }
 ]
 ```
 
@@ -182,7 +161,7 @@ the whole request, with `503 UPSTREAM_UNAVAILABLE`, and so does any other call
 that reverts, with `500 INTERNAL` ([Errors](#errors)).
 
 ```json
-{ "address": "0x1f98…f984", "symbol": "UNI", "status": "error", "message": "asset 3 of the Comet is 0x…, not the UNI the registry version describes", … }
+{ "address": "0x1f98…f984", "symbol": "UNI", "status": "error", "message": "asset 3 of the Comet is 0x…, not the UNI the registry version describes" }
 ```
 
 ## Market labels
@@ -202,8 +181,7 @@ A version that changes a label is answered as soon as it is active.
 
 `/summary` answers the same two labels as `display_name` and
 `base_asset_name` ([Market registry fields](#market-registry-fields)), but
-names each collateral by the token's own symbol (`WETH`), as the active
-registry version read it from the token when it imported the market. The
+names each collateral by the token's own on-chain symbol (`WETH`). The
 history does too, except where the network renames a token in place: bridged
 USDC is `USDC.e` there, although its `symbol()` answers `USDC`. One token can
 therefore appear under two names across the API, so match a market by
@@ -270,13 +248,7 @@ endpoint and `GET`ting it again.
 Point-in-time summary at the current block of various market statistics:
 - Total collateral, supply and borrow value, in the unit the market's price
   feeds answer in: USD, or the base asset for a market quoted in it, such as
-  ETH for a WETH market (`total_collateral_value`, `total_supply_value`,
-  `total_borrow_value`)
-- The same totals in USD (`total_collateral_value_usd`,
-  `total_supply_value_usd`, `total_borrow_value_usd`): as they are for a
-  market the registry quotes in USD, and converted at the base asset's USD
-  price (`base_usd_price`) for one it quotes in its base asset. A client that
-  converted the quoted totals itself can read these instead
+  ETH for a WETH market
 - Borrow APR
 - Supply APR
 - Utilization, as the Comet answers it: a fraction scaled by 10^18
@@ -295,12 +267,6 @@ Point-in-time summary at the current block of various market statistics:
   [Market registry fields](#market-registry-fields)
 - What could be priced: `status`, and `collaterals` with each collateral's
   own status — see [Market status](#market-status)
-- What each collateral's token is: its name and decimals, whether this
-  market has it deprecated or hidden, and its roles and decisions across the
-  whole chain; what this market holds of the collateral, in USD, and, once
-  for the market, the block it read that at (`collateral_value_block`); and
-  whether discovery shows the token in this market — see
-  [Collateral tokens](#collateral-tokens) below
 
 Every form of the route answers a list: of the one market `{address}` names;
 for `all-contracts`, of every market the active version serves on
@@ -315,196 +281,25 @@ meanwhile ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#a-market-that-changed-on-
 Where the Comet now holds another asset at a collateral's index, that
 collateral is `error`, and its `message` names the asset the Comet holds
 there. Each is priced through the feed the Comet reads for it at the block
-summarized, and the base asset through the feed the version names for it,
-or, where that one reverts, through the feed the Comet names for it at the
-block.
+summarized. A history lists instead the collaterals its Comet listed on each
+day, named by their token's `symbol()`.
 
-#### Collateral tokens
-
-After what was read of it, each collateral says what holds of its token on
-its chain, what this market's own decisions make of it, and what this market
-holds of it, in fields of its own, in every form of the route. The base asset
-has none of them. The market says once, right before `collaterals`, the
-block it read those values at (`collateral_value_block`, below).
-
-| Field | Says it of | What it is |
-|---|---|---|
-| `name` | the token | its name, as the active version has it |
-| `decimals` | the token | its decimals, a number |
-| `is_deprecated` | this market | whether an administrator marked it deprecated as a collateral of this market's Comet, as `isDeprecated` on the market's collateral in `/registry/v1/active` |
-| `is_network_deprecated` | the chain | whether an enabled market of the chain takes it, and every one that does has it deprecated |
-| `deprecated_in` | the chain | the Comets of the chain's markets that have it deprecated, checksummed, in the order of their addresses |
-| `is_hidden` | this market | whether an administrator hid it as a collateral of this market's Comet, as `isHidden` on the market's collateral in `/registry/v1/active` |
-| `hidden_in` | the chain | the Comets of the chain's markets that hide it, checksummed, in the order of their addresses |
-| `is_strategic` | the chain | whether an administrator marked the token strategic on the chain |
-| `network_roles` | the chain | the roles it plays in the chain's markets: `base`, `reward`, `collateral` |
-| `collateral_value_usd` | this market | what this market holds of it as collateral, in USD, a decimal string written as the market's totals are, with every digit: `"1843210.123456"`, and `"10500.0"` for a whole value; `"0"` for what the market holds none of, and `"0.0"` for a price of zero |
-| `collateral_value_status` | this market | `fresh`, `exception` or `unavailable` (below) |
-| `collateral_value_exception` | this market | the price exception of the registry that priced the value, or the remap that left it unknown (below): `kind`, `price_feed_address`, checksummed, `provenance`, and `expires_at`, an instant, or `null` for one that does not expire; `null` where none did |
-| `is_visible` | this market | whether token discovery shows the token in this market, by the rule below, wherever the decisions that could be read settle it (below) |
-| `visibility_reason` | this market | why, by the same rule: `hidden`, `deprecated`, `strategic`, `data_unavailable`, `collateral_threshold` or `below_threshold`, where the decisions that could be read settle that as well, so it can be left out beside `is_visible` |
-
-A field of the chain is about the token on the whole chain, never about this
-market. A token deprecated in this market and current in another enabled
-market that takes it is `is_deprecated: true` here and
-`is_network_deprecated: false`.
-
-The value is what this market's Comet holds of the token
-(`totalsCollateral`) at the block the summary read the market at, at the
-collateral's price at that block — read through the feed the Comet names for
-it, or as the registry's price exception for that feed states — and, on a
-market quoted in its base asset, converted at `base_usd_price`, as the
-market's totals are: so the values that are known add up exactly to the
-market's `total_collateral_value_usd`, where that is answered, but for a
-remap that fell back (below). What the market holds none of is worth `"0"`,
-whatever its price says or fails to say, and a price of zero is `"0.0"`
-whatever converts it. What the other markets of the chain hold of the token
-takes no part. `collateral_value_status` says what the value is:
-
-| Status | The value |
-|---|---|
-| `fresh` | what the market holds, at the price the Comet's feed answered at the market's block, or nothing held |
-| `exception` | the same, priced by a price exception of the registry: a price it states (`fixed_price`, `zero_price`), or the feed a remap names in place of the one the Comet names, which answered; `collateral_value_exception` names it |
-| `unavailable` | not known: the collateral's price could not be read (it is `error`); the Comet holds another asset at its index; on a market quoted in its base asset, `base_usd_price` could not be read; or a remap's replacement reverted while the feed it replaces answered, and `collateral_value_exception` names the remap (below) |
-
-A remap whose replacement reverts at the market's block while the feed it
-replaces still answers — a replacement that has stopped answering, since the
-summary reads a block after it was deployed — leaves the collateral's value
-unknown: the remap retired that feed, and what it still answers is no value
-to decide discovery by. The collateral is `unavailable`, without
-`collateral_value_usd`, and `collateral_value_exception` names the remap;
-discovery shows it (`data_unavailable`) unless this market's Comet hides it
-or has it deprecated, or it is strategic. The market's totals still count it,
-at the price of the feed the remap replaces, as the history does, so the
-values that are known do not add up to `total_collateral_value_usd`: the
-total is greater by what the market holds of that collateral at that price.
-What the market holds none of is worth `"0"` all the same, and names no
-exception. The log says `price feed reverted`, naming the replacement.
-
-`collateral_value_block`, `{ "number", "timestamp" }`, right before
-`collaterals`, is the block the market was read at, which dates the value of
-each of its collaterals: the summary reads each market at the block of its
-minute, the chain's latest block less what the market's creation block
-leaves over of a minute's blocks, so markets of one chain may name different
-blocks, up to a minute's blocks behind the latest. Its timestamp is the
-block's own, from its header, which the summary reads beside the rest of the
-market. A value is read with the market, and never carried over from an
-earlier minute. Where the node gives no header of that block — a provider
-that does not have it yet, or a read of it that failed — the values and their
-statuses are answered all the same, and the market leaves out
-`collateral_value_block` for that minute; the log says
-`block header not read`. A market the chain has not reached answers neither
-collaterals nor the block ([Market status](#market-status)). A value that is
-not known is left out too, never `null`: `collateral_value_usd` of a value
-that is `unavailable`. `collateral_value_exception` is always there, `null`
-where no exception priced the value or left it unknown.
-
-`is_visible` and `visibility_reason` are this market's: whether discovery
-shows the token here, not whether this market offers it, which is what
-`is_deprecated` says. Discovery decides by this market's decisions and this
-market's value: a token this market's Comet hides is not shown here
-(`hidden`), whatever else holds; otherwise a token it has deprecated is not
-shown here (`deprecated`); and any other is shown when an administrator
-marked it strategic on its chain (`strategic`), when this market's collateral
-of it is worth at least USD 250,000, compared exactly (`collateral_threshold`),
-or when that value cannot be read (`data_unavailable`), and is not shown
-otherwise (`below_threshold`). What the other markets of the chain hold of
-the token, or decide about it, takes no part, and every market the active
-version serves is decided so, whatever its status: a token nobody marked
-strategic, which the chain's markets together hold USD 250,000 of and each
-less, is shown in none of them.
-
-A collateral its Comet hides, or has deprecated, stays in `collaterals` and in
-`collateral_asset_symbols`, and counts in `total_collateral_value` as any
-other collateral: the decisions change nothing of what was read of the market,
-and only `is_visible` says whether discovery leaves its token out in this
-market.
-
-The decisions are read with every request. The deprecated and the hidden
-ones are read as `/registry/v1/active` reads them: when the database cannot
-be reached, they are the ones the API last recorded, and the answer says it
-could not confirm them — one kind from its record is enough — with
-`X-Registry-Stale` — `0` where the version itself was read — and
-`Cache-Control: no-store`. Decisions that cannot be read at all leave out the
-fields they decide, and the summary is answered without them: without the
-deprecated ones, `is_deprecated`, `is_network_deprecated` and
-`deprecated_in`; without the hidden ones, `is_hidden` and `hidden_in`;
-without the strategic ones, which nothing records for an outage,
-`is_strategic`. `is_visible` and `visibility_reason` take all three kinds,
-and each is written wherever the decisions read settle it, whichever way the
-others went — a client told nothing shows a token, and one that is not to be
-shown must not be shown for want of another decision:
-
-- `visibility_reason`, with `is_visible`, once every kind the rule asks up to
-  the one that decides is read: `hidden` as soon as the hidden decisions are
-  read, for a collateral whose Comet hides its token; `deprecated` once the
-  deprecated ones are read as well, for one whose Comet has it deprecated and
-  does not hide it; any other reason once all three kinds are read;
-- `is_visible: false` alone where the token is not shown whichever way the
-  unread decisions went, though why is not known: a collateral whose Comet
-  has it deprecated, while the hidden decisions cannot be read, and one that
-  is not strategic and is worth less than the threshold in this market, while
-  the hidden or the deprecated ones cannot be read, as on a database without
-  migration `0008` or `0007` (the hidden and the deprecated collateral
-  routes, below);
-- `is_visible: true` alone for a collateral whose Comet neither hides nor
-  deprecates its token, worth at least the threshold in this market or of a
-  value that cannot be read, while the strategic decisions cannot be read, as
-  during an outage of the database;
-- neither where a decision that could not be read could change whether the
-  token is shown: a collateral its Comet neither hides nor deprecates, worth
-  less than the threshold in this market, is told nothing while the strategic
-  decisions cannot be read, as a strategic mark would show it.
-
-weETH is a collateral of the USDC, WETH and USDT markets of mainnet. Marked
-deprecated in USDT's alone, it is deprecated there, so not shown there, and
-still offered by the two others; hidden in USDC's alone, it is not shown
-there, and WETH's market, which decided neither, shows it for what it holds of
-it. mETH, which USDT's market alone takes, is deprecated there, so across the
-whole chain, and discovery does not show it. In USDT's market, whose
-`collateral_value_block` is `{ "number": 23512342, "timestamp": 1791201587 }`,
-its block of the minute:
-
-```json
-{ "address": "0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee", "symbol": "weETH", "status": "success", "name": "Wrapped eETH", "decimals": 18, "is_deprecated": true, "is_network_deprecated": false, "deprecated_in": [ "0x3Afdc9BCA9213A35503b077a6072F3D0d5AB0840" ], "is_hidden": false, "hidden_in": [ "0xc3d688B66703497DAA19211EEdff47f25384cdc3" ], "is_strategic": false, "network_roles": [ "collateral" ], "collateral_value_usd": "2930142.87", "collateral_value_status": "fresh", "collateral_value_exception": null, "is_visible": false, "visibility_reason": "deprecated" }
-{ "address": "0xd5F7838F5C461fefF7FE49ea5ebaF7728bB0ADfa", "symbol": "mETH", "status": "success", "name": "mETH", "decimals": 18, "is_deprecated": true, "is_network_deprecated": true, "deprecated_in": [ "0x3Afdc9BCA9213A35503b077a6072F3D0d5AB0840" ], "is_hidden": false, "hidden_in": [], "is_strategic": false, "network_roles": [ "collateral" ], "collateral_value_usd": "1204.5", "collateral_value_status": "fresh", "collateral_value_exception": null, "is_visible": false, "visibility_reason": "deprecated" }
-```
-
-In the weETH of the USDC market, `is_deprecated` is `false` and `is_hidden`
-`true`, so discovery does not show it there: `is_visible` is `false`, and
-`visibility_reason` `hidden`. Every field of the chain is the same, and its
-value is what USDC's market holds, at USDC's block.
-
-Were weETH marked deprecated in WETH's market as well, it would still not be
-deprecated across the chain, `is_network_deprecated` being `false` while
-USDC's market offers it; and no market would show it: USDC's, which hides it,
-for `hidden`, and WETH's and USDT's, which have it deprecated, for
-`deprecated`.
-
-The base asset has two prices: its price in the market's unit, `base_price`,
-through the version's base feed — or, where that reverts, through the feed
-the Comet names at the block — which values `total_borrow_value` and
-`total_supply_value`; and its price in USD, `base_usd_price`. On a market
-quoted in USD that is the same read, with the same fallback, so the two fail
-together, and only where neither feed answers. On one quoted in its base
-asset it is read through the USD feed the version names, which the Comet
-does not name, so nothing stands in for it. The market is `error` where
-either could not be read, with the node's message for the first where it
-failed, otherwise for the second, and still reports every field that does
-not need a price that failed: it leaves out `base_price`,
-`total_borrow_value` and `total_supply_value` where the first failed, and
-`base_usd_price` where the second did. A total in USD is there where its
-total is and, on a market quoted in its base asset, where `base_usd_price`
-is as well. So an `error` reports neither `total_borrow_value_usd` nor
-`total_supply_value_usd`, and reports `total_collateral_value_usd` on a
-market quoted in USD, the same number as `total_collateral_value`, and on
-one quoted in its base asset where `base_usd_price` is there. The totals
-stay in the market's unit: on a market quoted in its base asset they are in
-the unit its feeds answer in — ETH, wstETH or BTC — and without
-`base_usd_price` nothing here converts them to USD. `total_collateral_value`
-leaves out each collateral that is `error`, as in `partially`. A USDC market
-whose base feed reverts, and which the version gives no rewards contract or
-bulker:
+The base asset has two prices: its price in the market's unit,
+`base_price`, through the base feed the Comet names, which values
+`total_borrow_value` and `total_supply_value`; and its price in USD,
+`base_usd_price`, through the feed the registry version names for it — on a
+market quoted in USD, that same base feed while the version agrees with the
+chain, so both fail together. The market is `error` where either could not
+be read, with the node's message for the first where it failed, otherwise
+for the second, and still reports every field that does not need a price
+that failed: it leaves out `base_price`, `total_borrow_value` and
+`total_supply_value` where the first failed, and `base_usd_price` where the
+second did. The totals stay in the market's unit: on a market quoted in its
+base asset they are in the unit its feeds answer in — ETH, wstETH or
+BTC — and without `base_usd_price` nothing here converts them to USD.
+`total_collateral_value` leaves out each collateral that is `error`, as in
+`partially`. A USDC market whose base feed reverts, and which the version
+gives no rewards contract or bulker:
 
 ```json
 [ {
@@ -522,19 +317,14 @@ bulker:
   "borrow_apr": "0.014999999976144",
   "supply_apr": "0.0",
   "total_collateral_value": "0.0",
-  "total_collateral_value_usd": "0.0",
   "utilization": "0",
   "collateral_asset_symbols": [ "USDT", "WETH" ],
-  "collateral_value_block": { "number": 23512343, "timestamp": 1791201599 },
   "collaterals": [
-    { "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7", "symbol": "USDT", "status": "success", "name": "Tether USD", "decimals": 6, … },
-    { "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "symbol": "WETH", "status": "success", "name": "Wrapped Ether", "decimals": 18, … }
+    { "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7", "symbol": "USDT", "status": "success" },
+    { "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "symbol": "WETH", "status": "success" }
   ]
 } ]
 ```
-
-The USDC market of mainnet, abridged to six of its collaterals, weETH among
-them, hidden in this market as above:
 
 ```sh
 $ curl 'localhost:8787/market/mainnet/0xc3d688B66703497DAA19211EEdff47f25384cdc3/summary'
@@ -559,67 +349,30 @@ $ curl 'localhost:8787/market/mainnet/0xc3d688B66703497DAA19211EEdff47f25384cdc3
   "total_borrow_value": "291934.56378333468",
   "total_supply_value": "802511.31504732864",
   "total_collateral_value": "736406.32667881067597418742582842",
-  "total_borrow_value_usd": "291934.56378333468",
-  "total_supply_value_usd": "802511.31504732864",
-  "total_collateral_value_usd": "736406.32667881067597418742582842",
   "utilization": "363775913612426560",
   "base_usd_price": "0.99996",
   "base_price": "0.99996",
-  "collateral_asset_symbols": [ "COMP", "WBTC", "WETH", "UNI", "LINK", …, "weETH", … ],
-  "collateral_value_block": { "number": 23512341, "timestamp": 1791201575 },
+  "collateral_asset_symbols": [ "COMP", "WBTC", "WETH", "UNI", "LINK" ],
   "collaterals": [
-    {
-      "address": "0xc00e94Cb662C3520282E6f5717214004A7f26888",
-      "symbol": "COMP",
-      "status": "success",
-      "name": "Compound",
-      "decimals": 18,
-      "is_deprecated": false,
-      "is_network_deprecated": false,
-      "deprecated_in": [],
-      "is_hidden": false,
-      "hidden_in": [],
-      "is_strategic": false,
-      "network_roles": [ "reward", "collateral" ],
-      "collateral_value_usd": "431926.105318",
-      "collateral_value_status": "fresh",
-      "collateral_value_exception": null,
-      "is_visible": true,
-      "visibility_reason": "collateral_threshold"
-    },
-    { "address": "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599", "symbol": "WBTC", "status": "success", "name": "Wrapped BTC", "decimals": 8, … },
-    { "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "symbol": "WETH", "status": "success", "name": "Wrapped Ether", "decimals": 18, … },
-    { "address": "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984", "symbol": "UNI",  "status": "success", "name": "Uniswap", "decimals": 18, … },
-    { "address": "0x514910771AF9Ca656af840dff83E8264EcF986CA", "symbol": "LINK", "status": "success", "name": "ChainLink Token", "decimals": 18, … },
-    …,
-    { "address": "0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee", "symbol": "weETH", "status": "success", "name": "Wrapped eETH", "decimals": 18, …, "is_hidden": true, "hidden_in": [ "0xc3d688B66703497DAA19211EEdff47f25384cdc3" ], …, "is_visible": false, "visibility_reason": "hidden" },
-    …
+    { "address": "0xc00e94Cb662C3520282E6f5717214004A7f26888", "symbol": "COMP", "status": "success" },
+    { "address": "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599", "symbol": "WBTC", "status": "success" },
+    { "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "symbol": "WETH", "status": "success" },
+    { "address": "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984", "symbol": "UNI",  "status": "success" },
+    { "address": "0x514910771AF9Ca656af840dff83E8264EcF986CA", "symbol": "LINK", "status": "success" }
   ]
 } ]
-```
-
-The USDC market is quoted in USD, so its totals and their USD form are the
-same numbers. A WETH market is quoted in ETH, and reports, for instance:
-
-```json
-  "total_supply_value": "250000.5",
-  "total_supply_value_usd": "625001250.0",
-  "base_usd_price": "2500.0",
 ```
 
 ## `/market/{network}/{address}/historical/summary`
 ### description:
 
 30 days of historical `/summary`s — two in stage, and one in a local run —
-one block sampled per day, oldest first, up to the most recent day sampled.
-Each day carries its `date` and `timestamp`, its totals in USD converted at
-that day's price, and the fields of the summary but `base_price`, what the
-registry version says of the market
-([Market registry fields](#market-registry-fields)) — its `comet` is the
-Comet's `address` alone — and what the summary says of each collateral's
-token, its value and the block that value was read at
-([Collateral tokens](#collateral-tokens)): a collateral is its `address`,
-`symbol` and `status`, with its `message` where it is `error`.
+oldest first: each past UTC day at the first block of that day, and the
+current day at the latest block. Each day carries its `date`, the
+`timestamp` of the block it was read at, and the fields of the summary
+but `base_price` and what the registry version says of the market
+([Market registry fields](#market-registry-fields)): its `comet` is the
+Comet's `address` alone.
 
 A day whose base asset could not be priced reports only what identifies the
 market, with the node's message ([Market status](#market-status)).
@@ -640,9 +393,6 @@ $ curl 'localhost:8787/market/mainnet/0xc3d688B66703497DAA19211EEdff47f25384cdc3
     "total_borrow_value": "0.0",
     "total_supply_value": "0.0",
     "total_collateral_value": "0.0",
-    "total_borrow_value_usd": "0.0",
-    "total_supply_value_usd": "0.0",
-    "total_collateral_value_usd": "0.0",
     "utilization": "0",
     "base_usd_price": "1.0",
     "collateral_asset_symbols": [ "COMP", "WBTC", "WETH", "UNI", "LINK" ],
@@ -669,18 +419,13 @@ $ curl 'localhost:8787/market/mainnet/0xc3d688B66703497DAA19211EEdff47f25384cdc3
 ]
 ```
 
-Every day reads the base asset's price from the base feed the active version
-names, and where that feed does not answer — on a day before it was
-deployed, or after Chainlink retired it while the version still names it —
-from the feed the market's Comet named that day. The USD price of a market
-quoted in its base asset is read from the USD feed the version names alone,
-which its Comet does not name. A day is `error`
-([Market status](#market-status)) only where neither feed gave the base
-asset's price, or where its USD price could not be read. A collateral the
-version remaps to another feed (`deprecated_price_remap`) is read from that
-feed, and where it does not answer — on a day before it was deployed — from
-the feed its Comet named that day; the collateral is `error`, and the day
-`partially`, only when neither answers.
+Every day reads the base asset's USD price from the feed the active version
+names: a day before that feed was deployed — before governance moved the
+market to it, say — answers `error` ([Market status](#market-status)). A
+collateral the version remaps to another feed (`deprecated_price_remap`) is
+read from that feed, and where it does not answer — on a day before it was
+deployed — from the feed its Comet named that day; the collateral is
+`error`, and the day `partially`, only when neither answers.
 
 A market whose creation block is past the latest block has no day to
 sample ([Market status](#market-status)). It reports the same days as the
@@ -727,29 +472,6 @@ $ curl 'localhost:8787/market/mainnet/0xc3d688B66703497DAA19211EEdff47f25384cdc3
 ### description:
 
 Aggregate of all governance proposals across Governors alpha and bravo.
-
-Each action of the page is described against the contracts this API knows
-by name, with the markets of the active registry version merged in, every
-token they name and every price feed they read, and the disabled markets it
-holds, with theirs: a market is named by its contract name, or its label
-where it has none, a token by its symbol and a feed as `PriceFeed`, each
-linked at its checksummed address, and a cap or an amount of a token is
-written at the decimals the version read for it. COMP, WETH on Ethereum,
-Optimism and Base, ETH and the other underlyings of the V2 cTokens,
-Arbitrum's bridged USDC (USDC.e), and on Ethereum the tokens and the two
-feeds the constants write in lowercase (cbBTC, USDe, tBTC, LBTC, pumpBTC,
-wstETH, cbETH, KNC and stETH) keep the names and links the constants give
-them, a token at the decimals the version read where it holds one. Any
-other market, token or feed the version does not hold reads as its address.
-When the registry cannot be read, every action is described against the
-constants alone: every market, and every token and feed but those, then
-reads as its address, the cap of such a token is written at 18 decimals,
-and a call that needs its scale, such as a transfer, is shown as it was
-made. `addAsset` writes the new asset's cap at the decimals its
-configuration states. `updateAssetSupplyCap` states none, so the cap of an
-asset neither the constants nor the version know — one added to the market
-since the version was imported — is written at 18 decimals until a version
-describes it.
 
 Query parameters:
 - Pagination: `page_size`, `page_number`
@@ -825,8 +547,7 @@ Query parameters:
   - `false` filters receipts to votes `Against`;
   - `undefined` returns receipts regardless of vote direction
 - `with_proposal_data` - `true` or `false` - [optional] - [default false]
-  - `true` populates the `"proposal"` field of the response; each proposal
-    is described as the proposal list describes it
+  - `true` populates the `"proposal"` field of the response
   - `false` sets the `"proposal"` field to `null` (this is the default)
 
 Proposal:
@@ -1140,13 +861,6 @@ Query parameters:
 - `actions[]` (optional): array of actions to filter transactions by. Default is all actions. (e.g. filter only borrow actions `actions[]=Borrow`)
 - `cursor` (optional): The first response (with no cursor parameter) will return with a cursor value, to pass that cursor value will allow request to get more transaction history further in the past.
 
-Each action names its token by address, and by the symbol the active
-registry version gives it, and states its amount at the decimals the version
-read for the token. A token the version does not describe — a collateral a
-market listed, or a reward token it started paying, after the version was
-imported — has an empty `symbol`, and its amount is read at the decimals the
-token itself reports, until a version describes it.
-
 A cursor holds a position in the logs of every market whose history its
 version serves, whatever `markets[]` keeps. Markets that share a rewards
 contract are read together, in ranges of blocks counted from the earliest
@@ -1277,50 +991,20 @@ read, an overlay, a move of the active version — carries its own code in
 `APPROVAL_REQUIRED`, under the kind of answer it is; a monitor matches
 `details.code` for those. Besides
 `REGISTRY_NOT_ACTIVE`, only a source or a node provider that did not answer,
-a database that could not be reached, and a database without the migration of
-the tables a route reads — the token policies' on the token policy routes,
-the deprecated collaterals' on `/active`, the market reads and the deprecated
-collateral routes, and the hidden collaterals' on the same reads and the
-hidden collateral routes — are a `503`, here as on every endpoint
-([Errors](#errors)): those are the answers worth trying again.
+and a database that could not be reached, are a `503`, here as on every
+endpoint ([Errors](#errors)): those are the answers
+worth trying again, but for a move or an approval, which may have been made
+all the same: `GET …/versions/{version_id}` lists it if it was, and is
+where to look before sending it again.
 
-Every `CONFLICT` names in `details.code` the conflict it met, which is what a
-script matches; the message says the same to a person, and may change. An
-overlay write below is any of `PUT …/overlay` and `PUT …/overlays`:
-
-| `details.code` | Answered by | Means |
-|---|---|---|
-| `SYNC_ALREADY_RUNNING` | `POST …/admin/sync` | an import is running: another invocation holds its run right now, or the request carries what only a new run takes — `sourceCommitSha`, `forceNewAttempt` or `holdForReview` |
-| `SYNC_RUN_HELD` | `POST …/sync-runs/{sync_run_id}/cancel` | an invocation holds the run until the time the message names |
-| `SYNC_RUN_ENDED` | `POST …/sync-runs/{sync_run_id}/cancel` | the run has already ended |
-| `IMPORT_STILL_RUNNING` | `POST …/validate` | the candidate's import is still running |
-| `CANDIDATE_CHANGED` | `POST …/validate` | an overlay was written to the candidate while it was being checked |
-| `CANDIDATE_STATE_CONFLICT` | `POST …/approve`, `POST …/activate`, `POST …/rollback` | the version is not validated, `expectedActiveVersionId` no longer names the version that is on, another move landed while the request was deciding, or an approval names the version that is on |
-| `APPROVAL_REQUIRED` | `POST …/activate` | no approval the activating token may use: one by another name, in force, given while the version now on was on, and neither used nor overtaken by a move since; or the one it was to use was used up while it was decided |
-| `ROLLBACK_TARGET_INVALID` | `POST …/rollback` | the version is not the one a rollback may restore now — the version the one on replaced when it was last activated, if that is older — which the message names, or says there is none |
-| `VERSION_NOT_IMPORTING` | an overlay write | the version is no longer importing, so it cannot be changed |
-| `OVERLAY_CHANGED` | an overlay write | a scope holds another overlay than the digest it was decided against, and `details.current` names the one it holds; or another write to the candidate landed in the middle of this one |
-| `SLUG_TAKEN` | an overlay write | another market of the network keeps the slug a market's document names |
-| `DEFAULT_TAKEN` | an overlay write | a market's document says `isDefault: true` while another market of the version is the default |
-| `REWARD_FEED_WITHOUT_REWARD` | an overlay write | a market's document names a `rewardPriceFeed`, and its rewards contract names no reward token |
-| `TOKEN_LEFT_REGISTRY` | `PATCH …/policy`, `POST …/token-policies/apply` | a version without the token, or without a token of the list, was activated while it was being written |
-| `COLLATERAL_LEFT_REGISTRY` | `PATCH …/deprecated`, `POST …/deprecated-collaterals/apply`, `PATCH …/hidden`, `POST …/hidden-collaterals/apply` | a version whose market does not take the collateral, or a collateral of the list, was activated while it was being written |
-| `DECISION_CHANGED` | `POST …/token-policies/apply`, `POST …/deprecated-collaterals/apply`, `POST …/hidden-collaterals/apply` | someone else changed a decision of the list while it was being applied |
-
-Public reads carry `X-Registry-Version` and `X-Registry-Checksum`, which a
-browser can read. Every one of them is cacheable by its version, carries
-an `ETag`, and answers `304` to an `If-None-Match` that names what it
-would send; `/active` and the market reads are cacheable by the deprecated
-and the hidden flags they carry as well, which their tag names. A tag
-also names the revision of what this API sends for a version, which a
-release moves on when it changes that for a version already active,
-as the one that added those flags did: a copy an earlier release sent
-is then sent again, not confirmed. The tags are compared weakly, as
-RFC 9110 has it: `W/"…"`, which is what a browser sends back for a response
-Cloudflare compressed, names the same as the tag itself; `*` names any; and a
-list of tags names what any tag in it names. A header that is none of those
-is answered with the body, and so is every request while an answer comes from
-the cache because the database cannot be reached. They answer
+Public reads are cacheable and carry `ETag`, `X-Registry-Version` and
+`X-Registry-Checksum`, which a browser can read, and answer `304` to an
+`If-None-Match` that names what they would send. The tags are compared
+weakly, as RFC 9110 has it: `W/"…"`, which is what a browser sends back for a
+response Cloudflare compressed, names the same as the tag itself; `*` names
+any; and a list of tags names what any tag in it names. A header that is none
+of those is answered with the body, and so is every request while an answer
+comes from the cache because the database cannot be reached. They answer
 `503 REGISTRY_NOT_ACTIVE` when no version is active, and
 `503 UPSTREAM_UNAVAILABLE` when the database cannot be reached and no older
 version may be served instead. A path is matched with or without a trailing
@@ -1328,15 +1012,12 @@ slash.
 
 A public read that fails after the active version was read names that
 version in the same two headers: a chain or a market it does not serve
-(`404`), a malformed chain id or address on the market reads (`400`), and a
-`503` that came after it, such as one for deprecated or hidden flags that
-could not be read with nothing recorded, or for a database without migration
-`0007` or `0008`. When that version came from the cache because the database
-could not be reached, the answer also carries `X-Registry-Stale` and
-`Cache-Control: no-store`. An answer given before any version was read names
-none: an unknown path, a method the route does not take, the two `503`s of
-the paragraph above, and a version id `/registry/v1/versions/{version_id}`
-does not know.
+(`404`), and a malformed chain id or address (`400`). When that version came
+from the cache because the database could not be reached, the answer also
+carries `X-Registry-Stale` and `Cache-Control: no-store`. An answer given
+before any version was read names none: an unknown path, a method the route
+does not take, the `503`s above, and a version id
+`/registry/v1/versions/{version_id}` does not know.
 
 A `{chain_id}` is written in decimal without a leading zero — `1`, never
 `01`, `0x1`, `1e0` or `1.0` — in every path that takes one and in the keys of
@@ -1346,24 +1027,51 @@ so that one resource has one URL.
 Administrative routes require `Authorization: Bearer <token>` — a `401` names
 the scheme in `WWW-Authenticate` — and answer no CORS headers at all. The
 scheme is read in any case, and one space or more may follow it; a header
-with anything after the token is answered as one without a token.
+with anything after the token is answered as one without a token. The
+examples below show each request alone: send a token to a deployed
+environment as [REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#before-you-start)
+does, behind its check of how Cloudflare routes the address, in the same
+command.
+
+They take requests over `https` only. A request under `/registry/v1/admin`
+that comes over plain `http` — a preflight, or a path no route takes, among
+them — is refused with `403 FORBIDDEN`, `details.code` `HTTPS_REQUIRED` and
+the message `the administrative API takes requests over https only`, before
+its token is read and before its address spends anything of its budget
+(below). The worker never redirects it: a redirect would have the client
+send its token again, and let a script given an `http` URL go on working.
+On a custom domain, such a request reaches the worker only while the
+domain's Cloudflare zone does not redirect `http` to `https` itself: the
+zone's Always Use HTTPS setting, or a redirect rule, answers before any
+worker runs ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#before-you-start)
+says how to check). Either way, a token sent over `http` has crossed the
+network in clear text: its entry is dropped from the list at once, as one
+that may have leaked, not rotated out, and its holder is given a new one
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#the-admin-tokens)).
+A worker run on one's own machine takes `http` at `localhost`, `127.0.0.1`
+and `[::1]`.
+
+What they answer is kept by no cache: every answer under
+`/registry/v1/admin`, whatever it says, a refusal and a preflight included,
+carries `Cache-Control: no-store` and `Pragma: no-cache`, so neither a
+browser nor anything between it and the worker keeps a copy of the
+registry's state or of who changed it.
 
 Each token has a name and a role. The name is who holds the token, and every
 change the token makes is recorded under it: the `actor` of an approval, an
-activation, a rollback, an overlay event or the event of a decision about a
-token or a collateral, the `updatedBy` of that decision, the `requestedBy` of
-an import it asks for and the `createdBy` of that import's version, and the
-name in a cancelled run's `cancelled by <name>: <reason>`. A validation,
-which decides nothing, is the one command that records no name: it records
-the checks it ran. The role is what the token may call, and each role may
-call everything the one before it may:
+activation, a rollback or an overlay event, the `requestedBy` of an import it
+asks for and the `createdBy` of that import's version, and the name in a
+cancelled run's `cancelled by <name>: <reason>`. A validation, which decides
+nothing, is the one command that records no name: it records the checks it
+ran. The role is what the token may call, and each role may call everything
+the one before it may:
 
 | Role | May call |
 |---|---|
 | `monitor` | `GET /registry/v1/admin/status` |
-| `reader` | every `GET` under `/registry/v1/admin`, and the reviews of a list of decisions, which write nothing: `POST …/token-policies/review`, `POST …/deprecated-collaterals/review` and `POST …/hidden-collaterals/review` |
+| `reader` | every `GET` under `/registry/v1/admin` |
 | `operator` | besides, `POST …/sync`, `POST …/sync-runs/{sync_run_id}/cancel`, and the overlay writes: `PUT …/networks/{chain_id}/overlay`, `PUT …/markets/{chain_id}/{deployment_key}/overlay` and `PUT …/overlays` |
-| `admin` | besides, `POST …/validate`, `POST …/approve`, `POST …/activate` and `POST …/rollback`, and the decisions about tokens and collaterals: `PATCH …/policy`, `PATCH …/deprecated`, `PATCH …/hidden`, `POST …/token-policies/apply`, `POST …/deprecated-collaterals/apply` and `POST …/hidden-collaterals/apply` |
+| `admin` | besides, `POST …/validate`, `POST …/approve`, `POST …/activate` and `POST …/rollback` |
 
 `POST …/validate` is not the only way a version validates: an import that is
 not held for review validates its draft by itself once it completes, whoever
@@ -1382,11 +1090,6 @@ activated, if that is older. Going further back is another rollback, and
 going anywhere else is an activation. Every approval, and every move that
 changes what is served, is announced (below).
 
-A decision about a token or a collateral is one admin's: a token marked
-strategic, a collateral marked deprecated or hidden, one at a time or by a
-list applied. It takes effect as soon as it is made, needs nobody's approval,
-and is not announced.
-
 An environment lists its tokens in the secret `COMET_REGISTRY_ADMIN_TOKENS`
 ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and takes
 no other token.
@@ -1400,15 +1103,23 @@ no other token.
   `details` carries as `role` and `requiredRole`. A method the path does not
   take is still `405`, whatever the role.
 - An environment that lists no token — no list, a blank one, or `[]` — or
-  whose list the worker cannot read, answers every administrative request
-  `403 FORBIDDEN`, whatever it carries, and asks for no token: a malformed
-  list refuses every token, those of its well-formed entries too. The
-  message says which: the API is not configured, or
+  whose list the worker cannot read, such as one with an entry that names a
+  field twice, or two tokens of one name that both last more than 31 days by
+  the worker's clock, which a rotation would leave taken for good, answers
+  `403 FORBIDDEN` to every administrative request that reaches its token
+  check, whatever it carries, and asks for no token: a malformed list refuses
+  every token, those of its well-formed entries too. Step 4 of the runbook's
+  "The admin tokens" holds a rotation to 30 days before it puts a list, a day
+  short of it, for the clocks.
+  The address limit below comes first, so a request past it is `429` all the
+  same, and a path no route takes is `404`. The message says which: the API
+  is not configured, or
   `COMET_REGISTRY_ADMIN_TOKENS is malformed`, for which the worker's log line
   `registry route refused`, under the answer's `requestId`, names the entry
   and what is wrong with it.
 
-Every administrative request is rate limited twice, reads as well as
+Every administrative request that comes over `https`, or over `http` to a
+worker run on one's own machine, is rate limited twice, reads as well as
 commands:
 
 - First, before its token is checked or its path is matched, by the address
@@ -1418,27 +1129,38 @@ commands:
   address has spent its budget the right token is refused from it as well.
 - Then, once its token is checked and its role reaches the route, by its
   token: 30 a minute for each token and each family of routes. Every read
-  shares one budget, and each kind of command has one of its own.
-  `POST …/token-policies/review`, `POST …/deprecated-collaterals/review` and
-  `POST …/hidden-collaterals/review`, which write nothing, count as reads;
-  the decisions an administrator makes about what the app offers and what
-  discovery shows — `PATCH …/policy`, `POST …/token-policies/apply`,
-  `PATCH …/deprecated`, `POST …/deprecated-collaterals/apply`,
-  `PATCH …/hidden` and `POST …/hidden-collaterals/apply` — share one
-  `policy` budget. The budgets are the token's: a monitor polling the status
-  with a token of its own spends nothing of an operator's, and callers who
-  share a token share its budgets.
+  shares one budget, and each kind of command has one of its own. The
+  budgets are the token's: a monitor polling the status with a token of its
+  own spends nothing of an operator's, and callers who share a token share
+  its budgets.
 
 Past either budget the answer is `429` `RATE_LIMITED`, saying in
 `Retry-After` how many seconds to wait, and in its message which budget ran
 out: `too many administrative requests from this address`, or
 `too many <family> requests with this token`.
 
-A command's body is at most 64 KiB — 512 KiB for `PUT …/overlays`, and 1 MiB
-for `POST …/token-policies/review`, `POST …/deprecated-collaterals/review`,
-`POST …/hidden-collaterals/review` and their `…/apply` — and a larger one is
-refused with `413`. A `reason`, wherever a command takes one, is at most 1,000
-characters, and a longer one is refused with `400`.
+Both budgets are counted by Cloudflare's rate limiter, and its counts are
+approximate. Each Cloudflare location counts on its own, and within one,
+each request is checked against a copy of the count kept where it is
+served, which is brought up to date in the background. Cloudflare's
+[Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
+page (last updated Nov 12, 2026): "Rate limits are approximate and apply
+separately in each Cloudflare location. Requests can exceed your configured
+limit while counts update in the background." Requests sent at an even pace
+are refused once they pass a budget, give or take a request or two. A burst
+sent faster than the counts are brought up to date gets more through before
+the first `429` — about twice the address's budget, in a test of 120
+requests from one address in about five seconds — and until the counts settle
+only some of the requests after it are refused: the next one may still be
+answered on its merits, such as a `401` for a wrong token. Wait out the
+`Retry-After` of the first `429`, whatever is answered after it. This brings
+no token within reach of guessing: a token made as
+[the runbook](./REGISTRY_RUNBOOK.md#the-admin-tokens) says is 32 random
+bytes, and twice the guesses come no nearer to one.
+
+A command's body is at most 64 KiB — 512 KiB for `PUT …/overlays` — and a
+larger one is refused with `413`. A `reason`, wherever a command takes one, is
+at most 1,000 characters, and a longer one is refused with `400`.
 
 The body is JSON, sent as `application/json` or as a `+json` type such as
 `application/merge-patch+json`, or without a `Content-Type`. The type is read
@@ -1449,16 +1171,16 @@ activation or a rollback that answers `changed: true` — is announced to the
 webhook the environment sets in the secret `COMET_REGISTRY_WEBHOOK_URL`, a
 Slack incoming webhook
 ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#announcing-changes)), and so is
-every approval, as it is given: the channel hears of a change while it can
-still be stopped. Nothing else is: not a move that changed nothing or was
-refused, nor a refused approval, an import, a validation, a cancel or an
-overlay write, whose changes the approval and the move that switches them on
-report, nor a decision about a token or a collateral. Once the move or the
-approval has committed, the worker posts:
+every approval, once it is given, so the channel most often hears of a change
+before it goes live: nothing holds the activation back until it has. Nothing
+else is: not a move that changed nothing or was refused, nor a refused
+approval, an import, a validation, a cancel or an overlay write, whose
+changes the approval and the move that switches them on report. Once the
+move or the approval has committed, the worker posts:
 
 ```json
 {
-  "text": "[production] alice activated registry version c0d77dad-… (commit a34d9b5), replacing d9698ddd-…, approved by bob. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
+  "text": "[production] alice activated registry version c0d77dad-… (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
   "unfurl_links": false,
   "unfurl_media": false,
   "registryEvent": {
@@ -1480,20 +1202,21 @@ approval has committed, the worker posts:
 ```
 
 - `text` is what Slack shows, on one line: who switched which version on,
-  in place of which, who approved it, how many markets and networks that
-  added, removed or changed, and last, why. A rollback reads `… rolled the
-  registry back to version <id> (commit …) from <id>. …`, a move made while
-  nothing was on says `with no version on before`, and an approval reads
-  `… bob approved registry version <id> (commit …) until <expiresAt>,
-  against <id>. …` — or `with no version on` — with what switching the
-  version on would change. `What changed could not be read.` stands in for
-  the counts when they could not be read. `&`, `<` and `>` are escaped as
-  Slack asks, and every run of line breaks or other control characters in a
-  value is one space, so a reason cannot use Slack's markup to mention
-  anyone (`<!channel>`) or to show a link under a name of its own, nor write
-  a line of its own; and as it comes last, nothing it says stands before the
-  counts. `unfurl_links` and `unfurl_media` keep Slack from previewing a
-  link a reason quotes.
+  when (`at`), in place of which, who approved it, how many markets and
+  networks that added, removed or changed, and last, why. A rollback reads
+  `… rolled the registry back to version <id> (commit …) at <at> from
+  <id>. …`, a move made while nothing was on says `with no version on
+  before`, and an approval reads `… bob approved registry version <id>
+  (commit …) at <at> until <expiresAt>, against <id>. …` — or `with no
+  version on` — with what switching the version on would change.
+  `What changed could not be read.` stands in for the counts when they
+  could not be read. `&`, `<` and `>` are escaped as Slack asks, and every
+  run of line breaks or other control characters in a value is one space,
+  so a reason cannot use Slack's markup to mention anyone (`<!channel>`) or
+  to show a link under a name of its own, nor write a line of its own; and
+  as it comes last, nothing it says stands before the counts.
+  `unfurl_links` and `unfurl_media` keep Slack from previewing a link a
+  reason quotes.
 - `registryEvent` is for a receiver that acts on the message, with every
   value as it is recorded, unescaped: `kind` (`activate`, `rollback` or
   `approve`), `environment`, `at` (when the move was made, or the approval
@@ -1506,21 +1229,35 @@ approval has committed, the worker posts:
   the one given, as `id`, `actor`, `createdAt` and `expiresAt`; `null` for a
   rollback), and `changes`: the chain ids of the networks and the
   `chainId/deploymentKey` of the markets the move added, removed or changed —
-  or that switching the approved version on would — as
-  `GET …/versions/{version_id}/changes` compares the same two versions and
-  tells how each changed, and under `markets.unserved` the markets the
-  version replaced served and the one switched on does not. `changes` is
-  `null` when it could not be read.
+  or that switching the approved version on would — between
+  `previousVersion` and `version`, as recorded with the move or the
+  approval, and under `markets.unserved` the markets the version replaced
+  served and the one switched on does not.
+  `GET …/versions/{version_id}/changes` tells how each changed, but compares
+  the version with the one on when it is read: the same two versions while
+  `previousVersion` is still on, as for an approval not yet used, and no
+  longer once the move has switched `version` on. `changes` is `null` when
+  it could not be read.
 
 It is best effort. The message is sent once, and the command does not wait
-for it: nothing about it fails or delays the command. A message the webhook
+for it: nothing about it fails or delays the command. Each is sent as soon
+as its move or approval has been read, with what it changes, so messages go
+in no promised order: an activation made moments after the approval it uses
+can be announced first. Each says when its move was made, or its approval
+given, for a reader to place one that came late. A message the webhook
 has not answered in 5 seconds is given up rather than sent again, since a
-message sent again could arrive twice. The record of what was approved and
+message sent again could arrive twice. A redirect is never followed: the
+message goes to the webhook's URL alone, and one answered with a `3xx` is
+given up as one refused is. The record of what was approved and
 switched on is the audit (`GET …/versions/{version_id}`); a message given up
-is logged as `registry notification failed`, never with the webhook's URL,
-and `GET …/status` raises `notification-failing` until a later one is sent.
-A `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL is sent nothing,
-and the status names it under `configuration-invalid`.
+is logged as `registry notification failed`, by the move or the approval and
+the version it names, with why, never with the webhook's URL. A move or an
+approval is handed over to be announced once its write has answered: one
+whose command failed is not announced, even one the database made but
+whose answer it lost, which the version's detail lists. A
+`COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or that carries a
+username or a password, is sent nothing, and the status names it under
+`configuration-invalid`.
 
 ## `/registry/v1/active`
 ### description:
@@ -1533,82 +1270,6 @@ A `disabled` market is part of the version but is served by no public read,
 and a network whose every market is disabled is not listed at all: a chain
 the source has just added arrives that way, under its canonical name and
 with nothing about it reviewed, until a version decides to offer it.
-
-Every collateral of every market says whether an administrator has marked it
-deprecated in that market (`isDeprecated`), beside what the version says of
-it. A deprecated collateral is one the app no longer offers in that market:
-it leaves it out of the market's collateral and of what can be supplied, and
-keeps showing it to a user who still holds some of it, so that it can be
-withdrawn. The decision is about one collateral of one market, so a token can
-be deprecated in one market and current in another. It is not the market's
-`status`: a market whose status is `deprecated` is itself no longer offered,
-while `isDeprecated` says so of one collateral of a market:
-
-```json
-{
-  "schemaVersion": 1,
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "…": "…" },
-  "networks": [ {
-    "chainId": 1,
-    "…": "…",
-    "markets": [ {
-      "deploymentKey": "usdt",
-      "…": "…",
-      "collateralAssets": [
-        {
-          "assetIndex": 1,
-          "token": { "address": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "symbol": "WETH", "name": "Wrapped Ether", "decimals": 18 },
-          "priceFeed": { "address": "0x…", "decimals": 8 },
-          "isDeprecated": false,
-          "isHidden": false
-        },
-        {
-          "assetIndex": 10,
-          "token": { "address": "0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa", "symbol": "mETH", "name": "mETH", "decimals": 18 },
-          "priceFeed": { "address": "0x…", "decimals": 8 },
-          "isDeprecated": true,
-          "isHidden": false
-        }
-      ]
-    } ]
-  } ]
-}
-```
-
-Every collateral also says, after `isDeprecated`, whether an administrator
-has hidden it in that market (`isHidden`). A hidden collateral is one token
-discovery does not show in that market
-([Collateral tokens](#collateral-tokens)), whatever the other markets of its
-chain decide about it. It stays a collateral of its market:
-the market still takes it, and a user's positions in it and the actions on
-them are shown as before. To stop offering a collateral in a market, an
-administrator marks it deprecated instead.
-
-The flags are not part of the version — a decision outlives every activation
-(`PATCH …/collaterals/{token_address}/deprecated` and
-`PATCH …/collaterals/{token_address}/hidden` below) — so they are read with
-every answer, and the `ETag` names the flags an answer carries beside the
-version, the deprecated and the hidden ones apart: a decision that changes
-them changes the tag, and a client holding a copy made before it is sent the
-new one rather than a `304`. A browser may still keep a copy for its
-`max-age`. A tag is compared whole, and reads
-`"v1-r5-snapshot+deprecated-<digest>+hidden-<digest>-<version id>-<checksum>"`:
-the revision of what is sent — `5` since the release that added the flags —
-and for each flag a digest of the collaterals it is set on; the market reads
-tag their own part of the version the same way.
-
-When the database cannot be reached, the flags are the decisions the API last
-recorded, in a record of each kind. Every decision records its kind's once it
-has committed, and the reads keep both records in step: they check each
-against the decisions they read, and write those where it differs, whenever
-they find the decisions changed and at least every five minutes besides. A
-read that began before a decision can still write after it and put back the
-decisions before it; the next check puts that right, within about five
-minutes while the API is being read. An answer with recorded flags of either
-kind carries `X-Registry-Stale` and `no-store`, as every answer from the cache
-does, with `X-Registry-Stale: 0` where the version was confirmed and the
-decisions alone could not be read; with either kind not recorded it is
-`503 UPSTREAM_UNAVAILABLE`.
 
 ```sh
 $ curl 'localhost:8787/registry/v1/active'
@@ -1624,30 +1285,23 @@ markets.
 ### description:
 
 The markets of one chain that are not `disabled`, in the same order the
-snapshot lists them, each collateral with its `isDeprecated` and `isHidden`
-as `/registry/v1/active` has them. A chain the active version does not list
-answers `404`. The `ETag` names the flags of this chain's markets, so a
-decision about another chain leaves it as it is.
+snapshot lists them. A chain the active version does not list answers `404`.
 
 ## `/registry/v1/networks/{chain_id}/markets/{comet_address}`
 ### description:
 
-One market, addressed by its Comet, each collateral with its `isDeprecated`
-and `isHidden` as `/registry/v1/active` has them, and an `ETag` that names
-this market's flags alone. A `disabled` market answers `404`; a `deprecated`
-one is served, because positions and history in it must stay reachable.
+One market, addressed by its Comet. A `disabled` market answers `404`; a
+`deprecated` one is served, because positions and history in it must stay
+reachable.
 
 ## `/registry/v1/versions/{version_id}`
 ### description:
 
 A validated version by id, so a session that pinned one can refetch exactly
-what it pinned even after another version was activated. It is the version as
-it was imported: the networks and markets `/registry/v1/active` serves for
-the same version, without the `isDeprecated` and `isHidden` the active reads
-add to every collateral, since a decision about a collateral is no part of a
-version.
-It has an `ETag` of its own, and a client that sends it back is answered
-`304` without the version being read again.
+what it pinned even after another version was activated. It is the same
+representation as `/registry/v1/active` for the same version, with the same
+`ETag`, and a client that sends it back is answered `304` without the
+version being read again.
 
 ## `POST /registry/v1/admin/sync`
 ### description:
@@ -1802,9 +1456,9 @@ fault, whose `lastError` is `an unexpected error interrupted the import`.
 ### description:
 
 Whether the registry is healthy, in one answer: the active version, who
-switched it on (`active.activatedBy`) and who approved that
-(`active.approvedBy`, `null` for a rollback, and for a move made before
-approvals existed), whether its bytes are cached (`cache.snapshotCached`) and the
+switched it on (`active.activatedBy`, by the move the database recorded last
+onto it) and who approved that (`active.approvedBy`, `null` for a rollback,
+and for a move made before approvals existed), whether its bytes are cached (`cache.snapshotCached`) and the
 cache could be read at all (`cache.readable`), when the source was last
 checked, the last import run, the candidates still open, the registry
 settings the environment sets to something they do not take
@@ -1851,23 +1505,16 @@ another version was on.
 
 `notifications` says whether moves and approvals are announced: `webhook` is
 `off` when `COMET_REGISTRY_WEBHOOK_URL` is not set, `on` when it is, and
-`invalid` when it is set to something that is not an `https` URL — never the
-URL itself.
-`failure` is the last move or approval whose message was given up, while
-`webhook` is `on` and until a later message is sent: when (`at`), the move
-(`activationId`) or the approval (`approvalId`), the other `null`, its `kind`
-(`activate`, `rollback` or `approve`) and the version it named (`versionId`),
-both `null` when the message failed before the move or the approval was read
-— the database did not answer, none has that id, or the worker met a fault —
-what the webhook answered (`status`, `null` when it did not answer), and
-`reason`.
+`invalid` when it is set to something that is not an `https` URL, or to one
+with a username or a password in it — never the URL itself. A message given
+up is the log's to say, as `registry notification failed`.
 
 `alerts` is that state reduced to the conditions worth acting on, so a monitor
 can check that it is empty without knowing the registry's rules:
 
 | Alert | Means |
 |---|---|
-| `configuration-invalid` | a registry setting is set to something it does not take — a number that is not a whole number in its range (`COMET_REGISTRY_APPROVAL_TTL_S` is one from 1 to 604800, a week), a repository or ref that names no source, or a `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place, an approval given meanwhile lasts the default day, and nothing is announced to a webhook that is not one |
+| `configuration-invalid` | a registry setting is set to something it does not take — a number that is not a whole number in its range (`COMET_REGISTRY_APPROVAL_TTL_S` is one from 1 to 604800, a week), a repository or ref that names no source, or a `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or carries a username or a password; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place, an approval given meanwhile lasts the default day, and nothing is announced to a webhook that is not one |
 | `no-active-version` | nothing is activated, so every market route answers `503` |
 | `candidate-awaiting-review` | a draft is held for review and no import is running: somebody has to review it and validate it, or discard it |
 | `candidate-awaiting-activation` | a version newer than any ever switched on validated, and is waiting to be — what the scheduled import produces for a new commit; `candidates.validated` lists it. It holds until a version at least that new is switched on |
@@ -1881,14 +1528,13 @@ can check that it is empty without knowing the registry's rules:
 | `sync-overdue` | the source has not been checked for more than twice the configured interval, or never: a fresh environment raises it beside `no-active-version` until its first import records a check, from the hourly job or `POST /registry/v1/admin/sync` |
 | `snapshot-not-cached` | the active version's bytes are not in the cache, so every cold isolate hydrates it from D1 again |
 | `cache-unreadable` | the KV namespace did not answer at all: there is no cache, and no fallback if the database fails next |
-| `notification-failing` | a move went live, or an approval was given, and its message was given up — the webhook refused it, most often because it was revoked, or did not answer within 5 seconds — so the channel was not told; `notifications.failure` names the move or the approval. It holds, while `notifications.webhook` is `on`, until a later message is sent |
 
 ```sh
-$ curl -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
+$ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
 ```
 ```json
 {
-  "environment": "stage",
+  "environment": "production",
   "checkedAt": "2026-09-23T09:12:41.004Z",
   "configuration": { "invalid": [] },
   "active": {
@@ -1922,7 +1568,7 @@ $ curl -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
     "drifts": [],
     "unreadable": []
   },
-  "notifications": { "webhook": "on", "failure": null },
+  "notifications": { "webhook": "on" },
   "alerts": []
 }
 ```
@@ -1975,10 +1621,10 @@ again, and a sync with `forceNewAttempt` is refused while it is running. Its
 
 Takes `{"reason": "…"}` and nothing else, and spends from the same budget
 as `POST /registry/v1/admin/sync`. Only a run nobody holds is cancelled: a
-run whose lease is live is `409` with `SYNC_RUN_HELD` until the lease has run
-out — the message says when — since the invocation that holds it may be
-importing into it, and a run that has already ended is `409` with
-`SYNC_RUN_ENDED`. An unknown id is `404`, and a missing `reason` is `400`.
+run whose lease is live is `409` until the lease has run out — the message
+says when — since the invocation that holds it may be importing into it, and
+so is a run that has already ended. An unknown id is `404`, and a missing
+`reason` is `400`.
 
 Answers with the run as `GET /registry/v1/admin/sync-runs/{sync_run_id}`
 does: `failed`, with `lastError` `cancelled by <actor>: <reason>` and
@@ -2039,7 +1685,7 @@ closed this way: reviews do not carry across commits, so such a draft stays
 open until it is validated.
 
 ```sh
-$ curl -s "$API/registry/v1/admin/versions?status=importing" -H "Authorization: Bearer $TOKEN" | jq
+$ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Authorization: Bearer $TOKEN" | jq
 ```
 ```json
 {
@@ -2068,7 +1714,8 @@ $ curl -s "$API/registry/v1/admin/versions?status=importing" -H "Authorization: 
 A version with its validation summary, activation history and approvals.
 
 `activations` lists every move that switched the version on or off, newest
-first, and names both versions of each: `targetVersionId` is the one the move
+first in the order the database recorded them, which their `createdAt`
+instants need not follow, and names both versions of each: `targetVersionId` is the one the move
 switched on, and `previousVersionId` the one it switched off — `null` when
 nothing was on before. A record whose `previousVersionId` is this version is
 the move that switched it off. `approvalId` is the approval an activation
@@ -2125,11 +1772,10 @@ that ran answers `200` with what it decided: `version.status` is `validated`,
 or `invalid` with the checks that decided it in `summary`. A version that is
 already decided, either way, answers the same again with `changed: false`.
 
-It answers `409` only when it could not run: with `IMPORT_STILL_RUNNING`
-while the candidate's import is still running, and with `CANDIDATE_CHANGED`
-when an overlay was written to the candidate while it was being checked — the
-checks would describe rows it no longer holds, so none of them is recorded;
-validate it again.
+It answers `409` only when it could not run: while the candidate's import is
+still running, or when an overlay was written to the candidate while it was
+being checked — the checks would describe rows it no longer holds, so none of
+them is recorded; validate it again.
 
 ```json
 { "version": { "id": "c0d77dad-…", "status": "invalid", "checksum": null }, "changed": true, "summary": { "attempt": 1, "passed": 41, "failed": 1, "checks": [ … ] } }
@@ -2144,21 +1790,29 @@ each with its reason, are the approval and the activation.
 ### description:
 
 Approves a validated version, so that an admin of another name may switch it
-on. Requires a `reason`, stored with the approval, and
-`expectedActiveVersionId`: the version on that the approver read the changes
-against (`GET …/versions/{version_id}/changes`), or `null` when nothing is
-on. An approval is of the version — whose bytes no longer change once it is
-validated, so it covers exactly what goes live — against that version, and
-is given only while it is on: one decided against a version somebody has
-replaced since is refused, rather than given for a change nobody read. It
-lets an activation through only while that version is on.
+on. Requires a `reason`, stored with the approval, and what the approver read
+in the version's changes (`GET …/versions/{version_id}/changes`):
+`expectedActiveVersionId`, the version on they were read against —
+`comparedWith` there, `null` when nothing is on — and
+`expectedSnapshotChecksum`, the snapshot they were of — `snapshotChecksum`
+there. An approval is of that snapshot, whose bytes no longer change once the
+version is validated, so it covers exactly what goes live, against that
+version, and is given only while both hold: one of changes read while the
+version still imported, which name no snapshot, or decided against a version
+somebody has replaced since, is refused, rather than given for a change
+nobody read. It lets an activation through only while that version is on.
 
 ```json
-{ "reason": "read the changes: one market added", "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414" }
+{
+  "reason": "read the changes: one market added",
+  "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+  "expectedSnapshotChecksum": "1bd74ebe5f0d8a2c7c3e6b9f4a1d2e8c0b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e"
+}
 ```
 
 It answers `200` with the approval, as `GET …/versions/{version_id}` lists
-it under `approvals`:
+it under `approvals`, `usable` included, which is read as the approval is
+written:
 
 ```json
 {
@@ -2180,47 +1834,69 @@ it under `approvals`:
 An approval is in force for `COMET_REGISTRY_APPROVAL_TTL_S` after it is given
 — a day unless the environment sets otherwise, and a week at most — an expiry
 stored with it, so changing the setting changes no approval already given.
-It lets one activation through. It no longer counts once it has expired,
-once an activation has used it, or once any move has switched its version on
-after it was given: switching a version on again after a rollback needs a
-new approval. It cannot be withdrawn: one given by mistake, or by a token
-that turns out to have leaked, stays usable by any other admin until it
-expires, is used, or another version goes on.
+Whether it is still in force is judged by the database's clock as well,
+wherever it is read: by an activation, by the status and by a version's
+detail (`usable`). It lets one activation through. It no longer counts once
+it has expired, once an activation has used it, or once a move recorded
+after it has switched its version on, in the order the database recorded
+them, whatever instants the moves carry: switching a version on again after
+a rollback needs a new approval. It is usable only while the version it was
+given against is on: another version going on suspends it, and a move back
+to that version, a rollback among them, makes it usable again. It cannot be
+withdrawn: one given by mistake, or by a token that turns out to have
+leaked, stays usable by any other admin until it expires, is used, or a move
+switches its version on.
 
 Every request records an approval of its own, and each is announced to the
-environment's webhook, as [Registry v1](#registry-v1) describes. A version
-that does not exist is `404`; a version that is not validated, the version
-that is on — which is no change to approve — and an `expectedActiveVersionId`
-that is no longer what is on are `409` with `details.code`
-`CANDIDATE_STATE_CONFLICT`; a body without a `reason` or without
-`expectedActiveVersionId`, or with another property, is `400`.
+environment's webhook, as [Registry v1](#registry-v1) describes, once its
+write has answered. One answered `503` or `500` may have been given all the
+same, and is then not announced; one not answered at all may have been
+given, and announced or not. `GET …/versions/{version_id}` lists it under
+`approvals` if it was given. Look there before asking again, since an
+approval asked again is another one, and one asked again after its version
+has been switched on since is usable where the first would have been
+overtaken. A version that does not exist is `404`; a
+version that is not validated, the version that is on — which is no change
+to approve — an `expectedSnapshotChecksum` that is not the version's and an
+`expectedActiveVersionId` that is no longer what is on are `409` with
+`details.code` `CANDIDATE_STATE_CONFLICT`; a body without a `reason`,
+`expectedActiveVersionId` or `expectedSnapshotChecksum`, with an
+`expectedSnapshotChecksum` that is not 64 lowercase hex characters — `null`,
+which the changes of a version not yet validated carry, among them — or with
+another property, is `400`.
 
 ## `POST /registry/v1/admin/versions/{version_id}/activate`
 ### description:
 
 Makes a validated version the one the API serves, once an admin of another
-name has approved it; a version that is not validated is refused with `409`
-and `CANDIDATE_STATE_CONFLICT`. Requires a `reason`, which is stored with the
-audit event. Activating the version that is already active changes nothing,
-and needs no approval.
+name has approved it. Requires a `reason`, which is stored with the audit
+event. Activating the version that is already active changes nothing, and
+needs no approval.
 
 The activation uses the newest approval of the version that is in force, was
 given by another name than the activating token's, was given while the
-version now on was on, and has not been used, or overtaken by a move that
-switched the version on after it was given. Without one it is refused with
-`409` and `details.code` `APPROVAL_REQUIRED`, and nothing moves. The first
-activation of an environment needs an approval too, given while nothing was
-on.
+version now on was on, and has not been used, or overtaken by a move
+recorded after it that switched the version on. Without one it is refused
+with `409` and `details.code` `APPROVAL_REQUIRED`, and nothing moves. The
+database checks the approval again as it records the activation, its expiry
+by its own clock, so one that expires between the worker's check and the
+write refuses the activation the same way. The first activation of an
+environment needs an approval too, given while nothing was on.
 
 `expectedActiveVersionId` — [optional] — the version the move is decided
 against, or `null` when nothing is on yet. When it is no longer the version
-that is on, the move is refused with `409` and `CANDIDATE_STATE_CONFLICT`,
-naming the one that is, instead of silently undoing a move somebody else made
-in the meantime. A move whose target is already on changes nothing, whatever
-it expected. A move made by somebody else between the activation's reading of
-what is on and its write is refused the same way, `409` with `details.code`
-`CANDIDATE_STATE_CONFLICT`, and records nothing: read the status and decide
-again.
+that is on, the move is refused with `409` naming the one that is, instead of
+silently undoing a move somebody else made in the meantime. A move whose
+target is already on changes nothing, whatever it expected. A move is
+decided against the version on and the moves recorded so far, and is
+written only while no other move has been recorded since: one made by
+somebody else between the activation's reading of what is on and its write
+refuses it the same way, `409` with `details.code`
+`CANDIDATE_STATE_CONFLICT`, and nothing is recorded, even when the moves in
+between bring the same version back; read the status and decide again. When
+they leave the activation's own target on, it changes nothing instead, as
+one sent a moment later would: `changed: false`. A move is recorded with the
+instant it was decided at.
 
 ```json
 { "reason": "switch on the new commit", "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414" }
@@ -2244,15 +1920,23 @@ and `approvalId` null.
 
 A move that changed something is announced to the environment's webhook
 once it has committed, as [Registry v1](#registry-v1) describes; the answer
-does not wait for it. One that changed nothing is not.
+does not wait for it. One that changed nothing is not. A move answered
+`503` or `500` may have been made all the same, and is then not announced;
+one not answered at all may have been made, and announced or not.
+`GET …/versions/{version_id}` lists it under `activations` if it was made.
+Look there before sending a move again: sent again while its target
+is on, it changes nothing and answers `"changed": false`, which is not
+announced, whoever's move switched the target on; but once another move has
+switched the target off, the same request is a move of its own, decided,
+made and announced as any other.
 
 From an environment's first approval on, the database refuses an activation
 without an approval it may use, a rollback the rule below does not allow,
 and a move of the active version no activation records, whoever writes it
-(migration `0011`). Before that first approval only the worker holds the
-rule, and the release before approvals keeps working: it is what is live
-while the migration is applied. Someone who can write to the database
-directly can still go around the rule, as around every other.
+(migrations `0011` and `0012`). Before that first approval only the worker
+holds the rule, and the release before approvals keeps working: it is what
+is live while the migrations are applied. Someone who can write to the
+database directly can still go around the rule, as around every other.
 
 ## `POST /registry/v1/admin/versions/{version_id}/rollback`
 ### description:
@@ -2275,7 +1959,9 @@ never on, one newer than the version on, any rollback while nothing is on,
 and any from a version an activation switched on in place of a newer one.
 Such a version is switched on with an activation, once another admin has
 approved it. A rollback to the version on changes nothing, as an activation
-of it does. Its answer's `approvalId` is `null`.
+of it does. Its answer's `approvalId` is `null`. Moves recorded between its
+reading and its write refuse it as they refuse an activation, even when they
+bring the version on back.
 
 ## `PUT /registry/v1/admin/versions/{version_id}/networks/{chain_id}/overlay`
 ### description:
@@ -2299,8 +1985,7 @@ property is refused with `400`:
 The overlay is applied to the rows the import wrote, and a network reviewed
 this way stops being listed as unreviewed. A chain the candidate has not
 imported yet answers `404`: the import writes every network it reaches, so
-the answer is to let it continue. Only an importing candidate is writable:
-any other version answers `409` with `VERSION_NOT_IMPORTING`.
+the answer is to let it continue.
 
 A feed the overlay introduces — a remap's replacement feed — is read on the
 chain for its decimals, unless the version already knows it on that chain.
@@ -2322,9 +2007,9 @@ The answer names the overlay the scope now holds by its `digest`.
 `expectedDigest` — [optional] — is the digest of the overlay the document was
 decided against, as the `GET` below answers it, or `null` for a scope nobody
 has reviewed: when the scope holds another one, the document is refused with
-`409` and `OVERLAY_CHANGED` rather than silently undoing a change made since.
-A write that another write to the same candidate lands in the middle of is
-refused with `OVERLAY_CHANGED` too; read again and resend.
+`409` rather than silently undoing a change made since. A write that another
+write to the same candidate lands in the middle of is refused with `409` too;
+read again and resend.
 
 ```json
 { "versionId": "d9698ddd-ab86-46bc-a412-c71df7d20414", "changed": true, "overlayEventId": "0d0f3f7e-...", "digest": "5f0c...", "snapshotChecksum": null }
@@ -2337,7 +2022,7 @@ after the type is the `scope` the scope's `GET` answers: read the scope again
 there, redo the change on what it answers, and send that with its `digest`.
 
 ```json
-{ "error": { "code": "CONFLICT", "message": "the overlay of network 1 is no longer the one this was decided against; read it again", "requestId": "8419...", "details": { "code": "OVERLAY_CHANGED", "current": { "network 1": "1cd5..." } } } }
+{ "error": { "code": "CONFLICT", "message": "the overlay of network 1 is no longer the one this was decided against; read it again", "requestId": "8419...", "details": { "current": { "network 1": "1cd5..." } } } }
 ```
 
 ## `GET /registry/v1/admin/versions/{version_id}/networks/{chain_id}/overlay`
@@ -2383,8 +2068,7 @@ unreviewed. It takes the same body, with the market's document as
 `overlay`, answers the market's `digest` and takes `expectedDigest` exactly
 as the network route does, and reads the feeds it introduces — the USD feed
 and the reward feed — the same way. A `rewardPriceFeed` on a market whose
-rewards contract names no reward token is refused with `409` and
-`REWARD_FEED_WITHOUT_REWARD`.
+rewards contract names no reward token is refused with `409`.
 
 A `creationBlock` the document changes is held against the chain, unless it
 is `0`: it must be the block the market's Comet was deployed in — the Comet
@@ -2410,10 +2094,10 @@ the same network, and `isInstitutional` lists it in the institutional section.
 Within a network, no two markets that are not disabled may answer to the same
 `slug`, or to the same label where they have none; validation refuses a
 version where they do, and a slug another market of the network keeps is
-refused with `409` and `SLUG_TAKEN`. So is `isDefault: true` while another
-market of the version is the default, with `DEFAULT_TAKEN`: the default moves
-with both markets in one `PUT …/overlays`, each decided against the `digest`
-its `GET` answered (`expectedDigests`).
+refused with `409`. So is `isDefault: true` while another market of the
+version is the default: the default moves with both markets in one
+`PUT …/overlays`, each decided against the `digest` its `GET` answered
+(`expectedDigests`).
 
 ## `GET /registry/v1/admin/versions/{version_id}/markets/{chain_id}/{deployment_key}/overlay`
 ### description:
@@ -2472,10 +2156,9 @@ and the writes are one D1 transaction: a document the parser refuses answers
 naming all of them, with nothing written in either case. A request may move
 the default market or a slug between the markets it names, or swap two slugs,
 in whatever order it names them. Only an importing candidate is
-writable (`409` with `VERSION_NOT_IMPORTING` otherwise), and a request that
-another write to the candidate lands in the middle of is refused with `409`
-and `OVERLAY_CHANGED`, with nothing written: what it decided was decided
-against what it read.
+writable (`409` otherwise), and a request that another write to the
+candidate lands in the middle of is refused with `409`, with nothing
+written: what it decided was decided against what it read.
 
 ```json
 {
@@ -2489,15 +2172,15 @@ against what it read.
 the documents are, by chain id for a network and by `chainId/deploymentKey`
 for a market, the digest of the overlay each was decided against, as the
 `GET` of its scope answers it, or `null` for a scope nobody has reviewed. A
-request where any scope holds another overlay is refused with `409` and
-`OVERLAY_CHANGED`, and nothing is written. Its `details.current` names each
-such scope as the one-document routes do, with the digest it holds now: the
-scope's type, then the key the request names it by (`"market 1/usdc"`). Read
-each of them again through its `GET`, redo the change, and send the digests
-read. A document it names nothing for is written whatever its scope holds; a
-key that names no document of the request, or a value that is not a digest,
-is refused with `400`. The default or a slug moving between two markets is
-read from both and sent back this way:
+request where any scope holds another overlay is refused with `409`, and
+nothing is written. Its `details.current` names each such scope as the
+one-document routes do, with the digest it holds now: the scope's type, then
+the key the request names it by (`"market 1/usdc"`). Read each of them again
+through its `GET`, redo the change, and send the digests read. A document it
+names nothing for is written whatever its scope holds; a key that names no
+document of the request, or a value that is not a digest, is refused with
+`400`. The default or a slug moving between two markets is read from both and
+sent back this way:
 
 ```json
 {
@@ -2546,7 +2229,14 @@ It answers for a candidate that is still importing as well, because that is
 when a market the source has added is described: such a market is listed
 under `markets.added` whole, with everything its import read from the source
 and the chain, and `reviewed: false` until someone describes it. With no
-version on, `comparedWith` is `null` and everything is added.
+version on, `comparedWith` is `null` and everything is added. A network the
+version adds is listed under `networks.added` whole but for its markets,
+which `markets.added` lists, as `{ "chainId": …, "network": { … } }`: its
+name, presentation and price exceptions are as much what an approval covers
+as its markets are.
+`snapshotChecksum` is the checksum of the snapshot these changes are of,
+which a version has once it is validated and `null` before: what an approval
+of them names (`expectedSnapshotChecksum`).
 
 `markets.removed` lists the keys the version no longer has; `markets.unserved`
 says what users of the version on lose. It names every Comet the version on
@@ -2569,6 +2259,7 @@ source adds reads as a longer list and one more entry.
 {
   "versionId": "0b7c2e7a-1d5e-4f39-8c55-6f7b1c4f2a10",
   "status": "importing",
+  "snapshotChecksum": null,
   "comparedWith": "d9698ddd-ab86-46bc-a412-c71df7d20414",
   "networks": { "added": [], "removed": [], "changed": [] },
   "markets": {
@@ -2590,801 +2281,3 @@ source adds reads as a longer list and one more entry.
   }
 }
 ```
-
-## `PATCH /registry/v1/admin/networks/{chain_id}/tokens/{token_address}/policy`
-### description:
-
-Marks a token strategic, or takes the mark away. `/summary` shows a strategic
-token in every market that takes it as collateral, whatever that market holds
-of it — unless that market's Comet hides it (`hidden`) or has it deprecated
-(`deprecated`) — and reads the mark on every request, so a change is in its
-next answer ([Collateral tokens](#collateral-tokens)). It answers only the
-markets the version serves: a mark on a token only disabled markets name —
-every token of a chain whose markets are all disabled, for one — shows once a
-market that names it is served.
-
-A policy belongs to the token — a chain id and an address — and not to a
-registry version, so it survives every activation, and a version that drops
-the token and a later one that brings it back bring its policy back with it.
-It is decided only for a token of the active version: a chain or a token that
-version does not hold answers `404`, and no active version answers
-`503 REGISTRY_NOT_ACTIVE`. The address may be in any case; it is stored and
-answered lowercase.
-
-A change takes an `admin` token, whose name the audit records as its actor,
-and takes effect as soon as it is made: it needs nobody's approval, and is
-not announced ([Registry v1](#registry-v1)).
-
-The body is exactly a boolean and the reason, which is required and stored
-with the audit event beside the actor:
-
-```json
-{ "isStrategic": true, "reason": "Approved by governance" }
-```
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "chainId": 1,
-  "tokenAddress": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
-  "isStrategic": true,
-  "changed": true,
-  "updatedAt": "2026-10-02T09:12:44.512Z"
-}
-```
-
-A token nobody has decided about is not strategic. Asking for the decision
-already in force answers `changed: false`, writes nothing and keeps the time
-the decision was made, so a repeated or retried request is safe; `updatedAt`
-is `null` for a token nobody has ever decided about. A change is committed
-with its audit event before it is answered, and the answer names the version
-it was checked against, in the body and in `X-Registry-Version`. If a version
-without the token is activated while the change is being written, the write
-is rolled back, event and all, and the request answers `409` with
-`TOKEN_LEFT_REGISTRY`.
-
-```sh
-$ curl -X PATCH 'localhost:8787/registry/v1/admin/networks/1/tokens/0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2/policy' \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d '{"isStrategic": true, "reason": "Approved by governance"}'
-```
-
-## `GET /registry/v1/admin/networks/{chain_id}/tokens`
-### description:
-
-Every token one network of the active version holds, with the decision in
-force for each: `isStrategic`, and when and by whom it was made, both `null`
-for a token nobody has decided about. It is what a reviewed list of policies
-is compared against before it changes anything.
-
-`retained` lists the decisions kept for tokens of the chain that the active
-version does not hold. Each applies again as soon as a version that holds its
-token, and serves a market that names it, is activated, so it is worth
-reviewing before one is. A chain the active version does not hold at all
-answers with `inActiveVersion: false`, no tokens, and what is kept for it; it
-is `404` only when nothing is.
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "chainId": 1,
-  "inActiveVersion": true,
-  "tokens": [
-    {
-      "address": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
-      "symbol": "WETH",
-      "name": "Wrapped Ether",
-      "decimals": 18,
-      "isStrategic": true,
-      "updatedAt": "2026-10-02T09:12:44.512Z",
-      "updatedBy": "alice"
-    }
-  ],
-  "retained": [
-    {
-      "address": "0x57f5e098cad7a3d1eed53991d4d66c45c9af7812",
-      "isStrategic": true,
-      "updatedAt": "2026-09-30T14:20:11.903Z",
-      "updatedBy": "alice"
-    }
-  ]
-}
-```
-
-## `GET /registry/v1/admin/networks/{chain_id}/tokens/{token_address}/policy`
-### description:
-
-One token's decision and the changes that led to it, at most 100, newest
-first in the order they were committed, so the first is always the change
-that set the decision in force. `previousIsStrategic` is `null` for the first
-decision about a token.
-
-A decision stays readable while the active version does not hold its token,
-with `inActiveVersion: false`; it applies again once a version that holds the
-token is activated and serves a market that names it. Only a token the active
-version does not hold and nobody has decided about answers `404`.
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "chainId": 1,
-  "tokenAddress": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
-  "inActiveVersion": true,
-  "isStrategic": false,
-  "updatedAt": "2026-10-02T10:01:07.020Z",
-  "updatedBy": "alice",
-  "events": [
-    {
-      "id": "6f1e0c4e-2a7b-4d0e-9f61-2b8f5d1c9a33",
-      "previousIsStrategic": true,
-      "isStrategic": false,
-      "actor": "alice",
-      "reason": "No longer strategic",
-      "createdAt": "2026-10-02T10:01:07.020Z"
-    },
-    {
-      "id": "0c55b0f3-8b1e-4a54-b3f4-6a0d3c2e7f19",
-      "previousIsStrategic": null,
-      "isStrategic": true,
-      "actor": "alice",
-      "reason": "Approved by governance",
-      "createdAt": "2026-10-02T09:12:44.512Z"
-    }
-  ]
-}
-```
-
-## `GET /registry/v1/admin/token-policies`
-### description:
-
-Every token of every network of the active version with the decision in
-force, as a list review and apply take back: the file an operator edits
-instead of writing addresses by hand. Rows are ordered by chain, then symbol.
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "reason": null,
-  "policies": [
-    { "chainId": 1, "tokenAddress": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "symbol": "USDC", "isStrategic": false },
-    { "chainId": 1, "tokenAddress": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "symbol": "WETH", "isStrategic": true }
-  ]
-}
-```
-
-## `POST /registry/v1/admin/token-policies/review`
-### description:
-
-What applying a list would change, row by row, without writing anything. The
-body is a list as the export answers it, edited, of 1 to 500 rows and at most
-1 MiB:
-
-- `policies[]`: `chainId`, `tokenAddress` (any case) and `isStrategic` are
-  required; `symbol` is optional and only checked — a symbol that is not the
-  token's is reported as the mistake it usually is; `reason` is optional.
-- `reason` at the top is the reason for every row that changes and has none of
-  its own. A row that changes a decision needs one or the other; a row that
-  leaves its token as it is needs neither.
-- `registryVersion` says where the list was exported from, and is not checked:
-  a decision belongs to no version.
-
-A malformed body answers `400` with every problem of every row in
-`details.problems`. A well-formed one answers `200`, with each row's
-`problem` in place of refusing:
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "summary": { "change": 1, "unchanged": 96, "problems": 0 },
-  "policies": [
-    {
-      "row": 2,
-      "chainId": 1,
-      "tokenAddress": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
-      "symbol": "WETH",
-      "current": false,
-      "requested": true,
-      "action": "change",
-      "reason": "Initial approved list",
-      "problem": null
-    }
-  ]
-}
-```
-
-A `problem` is one of: a chain or a token the active version does not hold, a
-symbol that names another token, or a change without a reason.
-
-## `POST /registry/v1/admin/token-policies/apply`
-### description:
-
-Applies a list — the same body as review — in one transaction: every decision
-it changes is written with its own audit event, and the transaction requires
-every row, the unchanged ones included, to hold what the list says once it is
-done. A list is applied completely or not at all:
-
-- a list with any `problem` answers `422`, naming each such row in
-  `details.problems`, and writes nothing;
-- a version without one of its tokens activated while the list is being
-  written answers `409` with `TOKEN_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
-
-The list is compared with the decisions in force when it is applied, not when
-it was reviewed, so review it right before applying it: a decision someone
-made in between is changed like any other row the list contradicts, and shows
-in the answer as a change. A list of only the rows the review shows as
-changes, which is what the runbook applies
-([A reviewed list of strategic tokens](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-strategic-tokens)),
-leaves every other decision as it is. A row the comparison finds unchanged is
-not written, only checked, so a decision made on that token while the list is
-being written is never reverted by it. Applying the same list again changes
-nothing.
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "summary": { "changed": 1, "unchanged": 96 },
-  "policies": [
-    {
-      "row": 2,
-      "chainId": 1,
-      "tokenAddress": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
-      "symbol": "WETH",
-      "isStrategic": true,
-      "changed": true,
-      "updatedAt": "2026-10-02T09:12:44.512Z"
-    }
-  ]
-}
-```
-
-```sh
-$ curl -X POST 'localhost:8787/registry/v1/admin/token-policies/apply' \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    --data @token-policies.json
-```
-
-Every token policy route answers `503 UPSTREAM_UNAVAILABLE` naming the D1
-migrations when the environment's database does not have migration `0005`
-yet: a release deployed before its migration.
-
-## `PATCH /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/collaterals/{token_address}/deprecated`
-### description:
-
-Marks a collateral of a market deprecated, or makes it current again. A
-deprecated collateral is one the app no longer offers in that market; it
-keeps showing it to a user who still holds some, so that it can be
-withdrawn. `/active` and the market reads mark it with `isDeprecated` on that
-collateral of that market; `/summary` answers it in that market with
-`is_deprecated: true`, and, unless that market hides it, `is_visible: false`
-and `visibility_reason: deprecated`, and names the market's Comet in the
-token's `deprecated_in` in every market of the chain that takes it
-([Collateral tokens](#collateral-tokens)). All of them read the decisions on
-every request, so a change is in their next answer, and changes the `ETag` of
-every read whose flags it changes.
-
-A decision belongs to the collateral of the Comet — a chain id, the Comet's
-address and the token's — and not to a registry version, so it survives every
-activation, and a version that drops the collateral from its market and a
-later one that brings it back bring the decision back with it. It is decided
-only for a collateral of a market of the active version, of any status: a
-chain the version does not hold, a Comet no market of that chain has there,
-or a token that is not one of that market's collateral answers `404`, and no
-active version answers `503 REGISTRY_NOT_ACTIVE`. Both addresses may be in any
-case; they are stored and answered lowercase.
-
-A change takes an `admin` token, whose name the audit records as its actor,
-and takes effect as soon as it is made: it needs nobody's approval, and is
-not announced ([Registry v1](#registry-v1)).
-
-The body is exactly a boolean and the reason, which is required and stored
-with the audit event beside the actor:
-
-```json
-{ "isDeprecated": true, "reason": "Deprecated collateral of the USDT market" }
-```
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "chainId": 1,
-  "cometAddress": "0x3afdc9bca9213a35503b077a6072f3d0d5ab0840",
-  "tokenAddress": "0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa",
-  "isDeprecated": true,
-  "changed": true,
-  "updatedAt": "2026-10-08T09:12:44.512Z"
-}
-```
-
-A collateral nobody has decided about is not deprecated. Asking for the
-decision already in force answers `changed: false`, writes nothing and keeps
-the time the decision was made, so a repeated or retried request is safe;
-`updatedAt` is `null` for a collateral nobody has ever decided about. A
-change is committed with its audit event before it is answered, and the
-answer names the version it was checked against, in the body and in
-`X-Registry-Version`. If a version without the collateral is activated while
-the change is being written, the write is rolled back, event and all, and the
-request answers `409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed,
-the command records the decisions in force for the active reads to answer
-with while the database cannot be reached.
-
-```sh
-$ curl -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0x3Afdc9BCA9213A35503b077a6072F3D0d5AB0840/collaterals/0xd5F7838F5C461fefF7FE49ea5ebaF7728bB0ADfa/deprecated' \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d '{"isDeprecated": true, "reason": "Deprecated collateral of the USDT market"}'
-```
-
-## `GET /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/collaterals/{token_address}/deprecated`
-### description:
-
-One collateral's decision and the changes that led to it, at most 100, newest
-first in the order they were committed, so the first is always the change
-that set the decision in force. `previousIsDeprecated` is `null` for the
-first decision about a collateral.
-
-A decision stays readable while the active version does not hold the
-collateral in that Comet, with `inActiveVersion: false`; it applies again once
-a version that holds it is activated and serves its market. Only a collateral
-the active version does not hold and nobody has decided about answers `404`.
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "chainId": 1,
-  "cometAddress": "0x3afdc9bca9213a35503b077a6072f3d0d5ab0840",
-  "tokenAddress": "0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa",
-  "inActiveVersion": true,
-  "isDeprecated": true,
-  "updatedAt": "2026-10-08T09:12:44.512Z",
-  "updatedBy": "alice",
-  "events": [
-    {
-      "id": "0c55b0f3-8b1e-4a54-b3f4-6a0d3c2e7f19",
-      "previousIsDeprecated": null,
-      "isDeprecated": true,
-      "actor": "alice",
-      "reason": "Deprecated collateral of the USDT market",
-      "createdAt": "2026-10-08T09:12:44.512Z"
-    }
-  ]
-}
-```
-
-## `GET /registry/v1/admin/deprecated-collaterals`
-### description:
-
-Every collateral of every market of the active version with the decision in
-force, as a list review and apply take back: the file an operator edits
-instead of writing addresses by hand. Rows are ordered by chain, then by the
-market's deployment key, then by asset index, and a disabled market's
-collaterals are listed too: a decision about one applies once the market is
-served.
-
-`retained` lists the decisions kept for collaterals the active version does
-not hold in their Comet, each with when and by whom it was made. Each applies
-again as soon as a version whose market takes the collateral, and is served,
-is activated, so it is worth reviewing before one is.
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "reason": null,
-  "collaterals": [
-    { "chainId": 1, "cometAddress": "0x3afdc9bca9213a35503b077a6072f3d0d5ab0840", "deploymentKey": "usdt", "tokenAddress": "0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa", "symbol": "mETH", "isDeprecated": true },
-    { "chainId": 1, "cometAddress": "0x3afdc9bca9213a35503b077a6072f3d0d5ab0840", "deploymentKey": "usdt", "tokenAddress": "0x68749665ff8d2d112fa859aa293f07a622782f38", "symbol": "XAUt", "isDeprecated": false }
-  ],
-  "retained": [
-    {
-      "chainId": 1,
-      "cometAddress": "0x3afdc9bca9213a35503b077a6072f3d0d5ab0840",
-      "tokenAddress": "0x57f5e098cad7a3d1eed53991d4d66c45c9af7812",
-      "isDeprecated": true,
-      "updatedAt": "2026-10-08T09:20:11.903Z",
-      "updatedBy": "alice"
-    }
-  ]
-}
-```
-
-## `POST /registry/v1/admin/deprecated-collaterals/review`
-### description:
-
-What applying a list would change, row by row, without writing anything. The
-body is a list as the export answers it, edited, of 1 to 500 rows and at most
-1 MiB:
-
-- `collaterals[]`: `chainId`, `cometAddress` and `tokenAddress` (both in any
-  case) and `isDeprecated` are required; `deploymentKey` and `symbol` are
-  optional and only checked — a market or a symbol that is not the one the
-  active version names is reported as the mistake it usually is; `reason` is
-  optional.
-- `reason` at the top is the reason for every row that changes and has none of
-  its own. A row that changes a decision needs one or the other; a row that
-  leaves its collateral as it is needs neither.
-- `registryVersion` and `retained` say where the list was exported from and
-  what the active version does not hold, and are not read: a decision belongs
-  to no version.
-
-A first bring-up sends the collaterals the app hid by a list of its own,
-checked in as
-[`c3-api/registry/seed/production.deprecated-collaterals.json`](./registry/seed/README.md#the-deprecated-collaterals),
-as this body once its first version is active, then applies what it changes
-([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#8-mark-the-initial-deprecated-collaterals)).
-
-A malformed body answers `400` with every problem of every row in
-`details.problems`. A well-formed one answers `200`, with each row's
-`problem` in place of refusing:
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "summary": { "change": 1, "unchanged": 0, "problems": 0 },
-  "collaterals": [
-    {
-      "row": 1,
-      "chainId": 1,
-      "cometAddress": "0x3afdc9bca9213a35503b077a6072f3d0d5ab0840",
-      "deploymentKey": "usdt",
-      "tokenAddress": "0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa",
-      "symbol": "mETH",
-      "current": false,
-      "requested": true,
-      "action": "change",
-      "reason": "Deprecated collateral the app hid by its own list until the registry served it",
-      "problem": null
-    }
-  ]
-}
-```
-
-A `problem` is one of: a chain the active version does not hold, a Comet no
-market of that chain has there, a token that is not one of that market's
-collateral, a market or a symbol that names another, or a change without a
-reason.
-
-## `POST /registry/v1/admin/deprecated-collaterals/apply`
-### description:
-
-Applies a list — the same body as review — in one transaction, as
-`POST …/token-policies/apply` applies one: every decision it changes is
-written with its own audit event, and the transaction requires every row, the
-unchanged ones included, to hold what the list says once it is done. A list
-is applied completely or not at all:
-
-- a list with any `problem` answers `422`, naming each such row in
-  `details.problems`, and writes nothing;
-- a version without one of its collaterals activated while the list is being
-  written answers `409` with `COLLATERAL_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
-
-The list is compared with the decisions in force when it is applied, not when
-it was reviewed, so review it right before applying it: a decision someone
-made in between is changed like any other row the list contradicts, and shows
-in the answer as a change. A list of only the rows the review shows as
-changes, which is what the runbook applies
-([A reviewed list of deprecated collaterals](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-deprecated-collaterals)),
-leaves every other decision as it is. A row the comparison finds unchanged is
-not written, only checked, so a decision made on that collateral while the
-list is being written is never reverted by it. Applying the same list again
-changes nothing. Once it has committed, the command records the decisions in
-force, as a single change does.
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "summary": { "changed": 1, "unchanged": 0 },
-  "collaterals": [
-    {
-      "row": 1,
-      "chainId": 1,
-      "cometAddress": "0x3afdc9bca9213a35503b077a6072f3d0d5ab0840",
-      "deploymentKey": "usdt",
-      "tokenAddress": "0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa",
-      "symbol": "mETH",
-      "isDeprecated": true,
-      "changed": true,
-      "updatedAt": "2026-10-08T09:12:44.512Z"
-    }
-  ]
-}
-```
-
-```sh
-$ curl -X POST 'localhost:8787/registry/v1/admin/deprecated-collaterals/apply' \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    --data @deprecated-collaterals.json
-```
-
-Every deprecated collateral route answers `503 UPSTREAM_UNAVAILABLE` naming
-the D1 migrations when the environment's database does not have migration
-`0007` yet — a release deployed before its migration — and so do `/active`
-and the market reads, which read the decisions. `/summary` is answered
-without the fields they decide, `is_deprecated`, `is_network_deprecated` and
-`deprecated_in`; without those of the hidden decisions, `is_hidden` and
-`hidden_in`, which such a database has no table for either, `0008` coming
-after `0007`; and without `visibility_reason`, which both take part in. It
-says `is_visible: false` where the strategic decisions settle it, on a
-collateral that is not strategic and is worth less than the threshold in its
-market ([Collateral tokens](#collateral-tokens)).
-
-## `PATCH /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/collaterals/{token_address}/hidden`
-### description:
-
-Hides a collateral of a market from token discovery, or takes that decision
-back, which does not show it by itself: its market's deprecated decision, and
-its strategic mark and its value in that market, decide it again. A hidden
-collateral stays a collateral of its market: the market still takes it, and a
-user's positions in it and the actions on them are shown as before; only
-discovery leaves it out. To stop offering a collateral in a market, mark it
-deprecated instead (`PATCH …/deprecated` above). `/active` and the market
-reads mark it with `isHidden` on that collateral of that market; `/summary`
-answers it in that market with `is_hidden: true`, `is_visible: false` and
-`visibility_reason: hidden`, whatever else holds, and names the market's
-Comet in the token's `hidden_in` in every market of the chain that takes it
-([Collateral tokens](#collateral-tokens)): no other market's decision hides
-it there. All of them read the decisions on every request, so a change is in
-their next answer, and changes the `ETag` of every read whose flags it
-changes.
-
-A decision belongs to the collateral of the Comet — a chain id, the Comet's
-address and the token's — and not to a registry version, as a deprecated
-collateral's does: it survives every activation, and a version that drops the
-collateral from its market and a later one that brings it back bring the
-decision back with it. It is decided only for a collateral of a market of the
-active version, of any status: a chain the version does not hold, a Comet no
-market of that chain has there, or a token that is not one of that market's
-collateral answers `404`, and no active version answers
-`503 REGISTRY_NOT_ACTIVE`. A collateral a version adds can therefore be
-hidden only once that version is active: from the activation until the
-decision is written, discovery decides one nobody has decided about in that
-market by its token's strategic mark and its value there, whatever the other
-markets that take the token decide. Hide it right after activating
-([Hiding a collateral](./REGISTRY_RUNBOOK.md#hiding-a-collateral)).
-Both addresses may be in any case; they are stored and answered lowercase.
-
-The token is the one the version holds, as `/summary` and
-`GET …/hidden-collaterals` name it, not the one the app shows in its place.
-Where the app shows a wrapped native token as the chain's own coin, at the
-zero address — WETH as ETH on seven chains, WPOL as POL and WRON as RON — the
-decision is about the wrapped token: hiding WETH is what keeps the app's ETH
-out of discovery. On Ethereum the decision about wstETH is also the one about
-the stETH the app lets a user supply in its place. A decision about an
-address the app shows and the version does not hold answers `404`: no market
-takes that token.
-
-A change takes an `admin` token, whose name the audit records as its actor,
-and takes effect as soon as it is made: it needs nobody's approval, and is
-not announced ([Registry v1](#registry-v1)).
-
-The body is exactly a boolean and the reason, which is required and stored
-with the audit event beside the actor:
-
-```json
-{ "isHidden": true, "reason": "Not shown by discovery in the USDC market" }
-```
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "chainId": 1,
-  "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3",
-  "tokenAddress": "0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee",
-  "isHidden": true,
-  "changed": true,
-  "updatedAt": "2026-10-21T09:12:44.512Z"
-}
-```
-
-A collateral nobody has decided about is not hidden. Asking for the decision
-already in force answers `changed: false`, writes nothing and keeps the time
-the decision was made, so a repeated or retried request is safe; `updatedAt`
-is `null` for a collateral nobody has ever decided about. A change is
-committed with its audit event before it is answered, and the answer names
-the version it was checked against, in the body and in `X-Registry-Version`.
-If a version without the collateral is activated while the change is being
-written, the write is rolled back, event and all, and the request answers
-`409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed, the command
-records the hidden decisions in force, apart from the deprecated ones, for
-`/active`, the market reads and `/summary` to answer with while the database
-cannot be reached.
-
-```sh
-$ curl -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0xc3d688B66703497DAA19211EEdff47f25384cdc3/collaterals/0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee/hidden' \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d '{"isHidden": true, "reason": "Not shown by discovery in the USDC market"}'
-```
-
-## `GET /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/collaterals/{token_address}/hidden`
-### description:
-
-One collateral's hidden decision and the changes that led to it, at most
-100, newest first in the order they were committed, so the first is always
-the change that set the decision in force. `previousIsHidden` is `null` for
-the first decision about a collateral.
-
-A decision stays readable while the active version does not hold the
-collateral in that Comet, with `inActiveVersion: false`; it applies again once
-a version that holds it is activated and serves its market. Only a collateral
-the active version does not hold and nobody has decided about answers `404`.
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "chainId": 1,
-  "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3",
-  "tokenAddress": "0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee",
-  "inActiveVersion": true,
-  "isHidden": true,
-  "updatedAt": "2026-10-21T09:12:44.512Z",
-  "updatedBy": "alice",
-  "events": [
-    {
-      "id": "3b8f2c1d-5e6a-4f7b-8c9d-0e1f2a3b4c5d",
-      "previousIsHidden": null,
-      "isHidden": true,
-      "actor": "alice",
-      "reason": "Not shown by discovery in the USDC market",
-      "createdAt": "2026-10-21T09:12:44.512Z"
-    }
-  ]
-}
-```
-
-## `GET /registry/v1/admin/hidden-collaterals`
-### description:
-
-Every collateral of every market of the active version with the hidden
-decision in force, as a list review and apply take back: the file an operator
-edits instead of writing addresses by hand. Rows are ordered by chain, then
-by the market's deployment key, then by asset index, and a disabled market's
-collaterals are listed too: a decision about one applies once the market is
-served. The rows are under `hiddenCollaterals`, not `collaterals` as a list
-of deprecated collaterals has them, so that neither kind's review takes the
-other's file: one sent to the other kind's review or apply is refused with
-`400`, `unexpected properties: …`.
-
-`retained` lists the decisions kept for collaterals the active version does
-not hold in their Comet, each with when and by whom it was made. Each applies
-again as soon as a version whose market takes the collateral, and is served,
-is activated, so it is worth reviewing before one is.
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "reason": null,
-  "hiddenCollaterals": [
-    { "chainId": 1, "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3", "deploymentKey": "usdc", "tokenAddress": "0x514910771af9ca656af840dff83e8264ecf986ca", "symbol": "LINK", "isHidden": false },
-    { "chainId": 1, "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3", "deploymentKey": "usdc", "tokenAddress": "0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee", "symbol": "weETH", "isHidden": true }
-  ],
-  "retained": [
-    {
-      "chainId": 1,
-      "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3",
-      "tokenAddress": "0xae78736cd615f374d3085123a210448e74fc6393",
-      "isHidden": true,
-      "updatedAt": "2026-10-20T14:20:11.903Z",
-      "updatedBy": "alice"
-    }
-  ]
-}
-```
-
-## `POST /registry/v1/admin/hidden-collaterals/review`
-### description:
-
-What applying a list would change, row by row, without writing anything. The
-body is a list as the export answers it, edited, of 1 to 500 rows and at most
-1 MiB:
-
-- `hiddenCollaterals[]`: `chainId`, `cometAddress` and `tokenAddress` (both
-  in any case) and `isHidden` are required; `deploymentKey` and `symbol` are
-  optional and only checked — a market or a symbol that is not the one the
-  active version names is reported as the mistake it usually is; `reason` is
-  optional.
-- `reason` at the top is the reason for every row that changes and has none of
-  its own. A row that changes a decision needs one or the other; a row that
-  leaves its collateral as it is needs neither.
-- `registryVersion` and `retained` say where the list was exported from and
-  what the active version does not hold, and are not read: a decision belongs
-  to no version.
-
-A malformed body answers `400` with every problem of every row in
-`details.problems`. A well-formed one answers `200`, with each row's
-`problem` in place of refusing:
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "summary": { "change": 1, "unchanged": 0, "problems": 0 },
-  "hiddenCollaterals": [
-    {
-      "row": 1,
-      "chainId": 1,
-      "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3",
-      "deploymentKey": "usdc",
-      "tokenAddress": "0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee",
-      "symbol": "weETH",
-      "current": false,
-      "requested": true,
-      "action": "change",
-      "reason": "Not shown by discovery in the USDC market",
-      "problem": null
-    }
-  ]
-}
-```
-
-A `problem` is one of: a chain the active version does not hold, a Comet no
-market of that chain has there, a token that is not one of that market's
-collateral — an address the app shows in place of the token the version
-holds among them — a market or a symbol that names another, or a change
-without a reason.
-
-## `POST /registry/v1/admin/hidden-collaterals/apply`
-### description:
-
-Applies a list — the same body as review — in one transaction, as
-`POST …/deprecated-collaterals/apply` applies one: every decision it changes
-is written with its own audit event, and the transaction requires every row,
-the unchanged ones included, to hold what the list says once it is done. A
-list is applied completely or not at all:
-
-- a list with any `problem` answers `422`, naming each such row in
-  `details.problems`, and writes nothing;
-- a version without one of its collaterals activated while the list is being
-  written answers `409` with `COLLATERAL_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
-
-The list is compared with the decisions in force when it is applied, not when
-it was reviewed, so review it right before applying it: a decision someone
-made in between is changed like any other row the list contradicts, and shows
-in the answer as a change. A list of only the rows the review shows as
-changes, which is what the runbook applies
-([A reviewed list of hidden collaterals](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-hidden-collaterals)),
-leaves every other decision as it is. A row the comparison finds unchanged is
-not written, only checked, so a decision made on that collateral while the
-list is being written is never reverted by it. Applying the same list again
-changes nothing. Once it has committed, the command records the hidden
-decisions in force, as a single change does.
-
-```json
-{
-  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
-  "summary": { "changed": 1, "unchanged": 0 },
-  "hiddenCollaterals": [
-    {
-      "row": 1,
-      "chainId": 1,
-      "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3",
-      "deploymentKey": "usdc",
-      "tokenAddress": "0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee",
-      "symbol": "weETH",
-      "isHidden": true,
-      "changed": true,
-      "updatedAt": "2026-10-21T09:12:44.512Z"
-    }
-  ]
-}
-```
-
-```sh
-$ curl -X POST 'localhost:8787/registry/v1/admin/hidden-collaterals/apply' \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    --data @hidden-collaterals.json
-```
-
-No list is applied when an environment is brought up: nothing is hidden until
-an administrator hides it.
-
-Every hidden collateral route answers `503 UPSTREAM_UNAVAILABLE` naming the D1
-migrations when the environment's database does not have migration `0008`
-yet — a release deployed before its migration — and so do `/active` and the
-market reads, which read the decisions. `/summary` is answered without the
-fields they decide, `is_hidden` and `hidden_in`, and without
-`visibility_reason`, which they take part in; it says `is_visible: false`
-where the other decisions settle it, on a collateral its Comet has deprecated
-and on one that is not strategic and is worth less than the threshold in its
-market ([Collateral tokens](#collateral-tokens)).

@@ -4,15 +4,11 @@ import { marketKey } from '../../lib/model/comet-registry.js';
 
 import { cacheStatus } from './cache.js';
 import type { CacheDeps } from './cache.js';
-import { nowOf } from './clock.js';
 import { registryConfig } from './config.js';
 import type { RegistryConfig } from './config.js';
 import { readChainCheck } from './drift.js';
 import type { ChainCheck, ChainDrift, UnreadNetwork } from './drift.js';
-import { readNotificationFailure } from './notifications.js';
-import type { NotificationFailure } from './notifications.js';
 import { approvalUsable } from './repository.js';
-import type { SyncOutcome, SyncRunRow, SyncRunStatus } from './rows.js';
 import { ALL_ROOTS_CHECK } from './validation.js';
 
 /*
@@ -40,8 +36,7 @@ type Alert =
   | 'sync-overdue'
   | 'sync-stalled'
   | 'snapshot-not-cached'
-  | 'cache-unreadable'
-  | 'notification-failing';
+  | 'cache-unreadable';
 
 type RegistryStatus = {
   environment: string,
@@ -69,8 +64,8 @@ type RegistryStatus = {
       id:                string,
       // the version the run imports into, null until it has created one
       registryVersionId: string | null,
-      status:            SyncRunStatus,
-      outcome:           SyncOutcome | null,
+      status:            string,
+      outcome:           string | null,
       startedAt:         string,
       completedAt:       string | null,
       ageSeconds:        number,
@@ -127,14 +122,11 @@ type RegistryStatus = {
   } | null,
   /*
    * Whether a version switched on or approved is announced (notifications.ts):
-   * whether a webhook is set, never where, and the last move or approval a
-   * message was given up for, until a later one is sent. A failure is
-   * reported only while the webhook is on: with none, or one set to no URL,
-   * nothing is meant to be announced.
+   * whether a webhook is set, never where. A message given up is the log's to
+   * say, as `registry notification failed`.
    */
   notifications: {
     webhook: RegistryConfig['webhook'],
-    failure: NotificationFailure | null,
   },
   alerts: Alert[],
 };
@@ -154,10 +146,11 @@ type ActiveRow = {
 
 type ApprovalRow = { version_id: string, id: string, actor: string, expires_at: string };
 
-type RunRow = Pick<SyncRunRow,
-  | 'id' | 'registry_version_id' | 'status' | 'outcome' | 'started_at' | 'completed_at'
-  | 'failed_count' | 'expected_count' | 'completed_count' | 'last_error' | 'lease_expires_at'
->;
+type RunRow = {
+  id: string, registry_version_id: string | null, status: string, outcome: string | null,
+  started_at: string, completed_at: string | null, failed_count: number, expected_count: number,
+  completed_count: number, last_error: string | null, lease_expires_at: string | null,
+};
 
 type CandidateRow = { id: string, attempt: number, created_at: string, status: string };
 
@@ -171,18 +164,31 @@ const MAX_CANDIDATES = 20;
  * itself, and the result waits for somebody to switch it on. Only what is
  * newer than every version ever switched on is news: a version rolled back
  * from, or one skipped for a newer one, is not raised again when a rollback
- * goes further back. These are the newest of them, as many as are listed.
+ * goes further back. "Newer" is the order the version listing uses, by
+ * creation, then attempt, then id, so a later attempt created at the same
+ * instant as the one on is newer too. The newest version ever switched on,
+ * always a validated one, is read once, by a subquery that names nothing of
+ * the version it is compared with, so each statement that uses it reads the
+ * validated versions once, however long their history is; before any
+ * activation every validated version is news. These are the newest of them,
+ * as many as are listed.
  */
 const AWAITING_ACTIVATION = `
   SELECT version.id
   FROM registry_versions AS version
   WHERE version.status = 'validated'
-    AND version.created_at > COALESCE((
-      SELECT MAX(activated.created_at)
-      FROM registry_versions AS activated
-      WHERE EXISTS (SELECT 1 FROM registry_activations WHERE registry_version_id = activated.id)
-    ), '')
-  ORDER BY version.created_at DESC LIMIT ?1`;
+    AND (
+      NOT EXISTS (SELECT 1 FROM registry_activations)
+      OR (version.created_at, version.attempt, version.id) > (
+        SELECT activated.created_at, activated.attempt, activated.id
+        FROM registry_versions AS activated
+        WHERE activated.status = 'validated'
+          AND EXISTS (SELECT 1 FROM registry_activations WHERE registry_version_id = activated.id)
+        ORDER BY activated.created_at DESC, activated.attempt DESC, activated.id DESC
+        LIMIT 1
+      )
+    )
+  ORDER BY version.created_at DESC, version.attempt DESC, version.id DESC LIMIT ?1`;
 
 function countsBy(rows: CountRow[] | undefined, field: 'markets' | 'networks'): Map<string, number> {
   return new Map((rows ?? []).map(row => [ row.version_id, row[field] ?? 0 ]));
@@ -260,42 +266,6 @@ function failing(run: RunRow | null, failedAttempts: number, stopped: boolean): 
 }
 
 /*
- * A run as an operator is told about it: the status's last run, which adds
- * its age, and the run both sync run routes answer with, which adds what
- * started it (handlers.ts). Each field is named, so the lease owner a row
- * carries never leaves the worker. Neither answer spreads it: each lists the
- * fields in the order it always has, and the two orders differ.
- */
-function syncRunSummary(run: RunRow): Omit<NonNullable<RegistryStatus['sync']['lastRun']>, 'ageSeconds'> {
-  return {
-    id:                run.id,
-    registryVersionId: run.registry_version_id,
-    status:            run.status,
-    outcome:           run.outcome,
-    startedAt:         run.started_at,
-    completedAt:       run.completed_at,
-    failedCount:       run.failed_count,
-    expectedCount:     run.expected_count,
-    completedCount:    run.completed_count,
-    lastError:         run.last_error,
-    leaseExpiresAt:    run.lease_expires_at,
-  };
-}
-
-// the status's last run, with its age right after when it completed
-function lastRunOf(row: RunRow, now: Date): NonNullable<RegistryStatus['sync']['lastRun']> {
-  const {
-    id, registryVersionId, status, outcome, startedAt, completedAt,
-    failedCount, expectedCount, completedCount, lastError, leaseExpiresAt,
-  } = syncRunSummary(row);
-  return {
-    id, registryVersionId, status, outcome, startedAt, completedAt,
-    ageSeconds: ageOf(row.completed_at ?? row.started_at, now) ?? 0,
-    failedCount, expectedCount, completedCount, lastError, leaseExpiresAt,
-  };
-}
-
-/*
  * The last chain check. Right after another version is switched on it is
  * still the check of the version before, until the next hourly invocation
  * checks the one on; it is answered all the same, under the version it is
@@ -307,7 +277,7 @@ async function chainCheckOf(deps: CacheDeps, now: Date): Promise<RegistryStatus[
   try {
     check = await readChainCheck(deps.kv);
   } catch (error) {
-    deps.debug.warn(`registry chain check unreadable`, { error });
+    deps.debug?.warn(`registry chain check unreadable`, { error });
     return null;
   }
   if (check === null) {
@@ -322,41 +292,24 @@ async function chainCheckOf(deps: CacheDeps, now: Date): Promise<RegistryStatus[
   };
 }
 
-/*
- * The message given up last, while the webhook is on. With none, or one set
- * to no URL, nothing is sent, and a record left from before is not news; a
- * namespace that does not answer is `cache-unreadable`'s to say.
- */
-async function notificationFailureOf(deps: CacheDeps, webhook: RegistryConfig['webhook']): Promise<NotificationFailure | null> {
-  if (webhook !== 'on') {
-    return null;
-  }
-  try {
-    return await readNotificationFailure(deps.kv);
-  } catch (error) {
-    deps.debug.warn(`registry notification failure unreadable`, { error });
-    return null;
-  }
-}
-
 async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus> {
-  const now = nowOf(deps.now);
+  const now = deps.now?.() ?? new Date();
   const db  = deps.db;
 
   const [
     state, active, run, candidates, unreviewedMarkets, unreviewedNetworks, lastItem, invalid, validated, unserved, approvals, rejected,
   ] = await db.batch([
     db.prepare(`SELECT active_version_id, last_upstream_checked_at FROM registry_state WHERE singleton_id = 1`),
+    // the version on, and the move that switched it on: the last one written onto it, whatever instants Workers gave the moves
     db.prepare(
       `SELECT version.id AS id, version.snapshot_checksum AS checksum,
               activation.created_at AS activated_at, activation.actor AS actor, approval.actor AS approver
        FROM registry_state AS state
        JOIN registry_versions AS version ON version.id = state.active_version_id
        LEFT JOIN registry_activations AS activation
-         ON activation.registry_version_id = version.id
-        AND activation.created_at = (
-          SELECT MAX(created_at) FROM registry_activations WHERE registry_version_id = version.id
-        )
+         ON activation.rowid = (
+           SELECT max(rowid) FROM registry_activations WHERE registry_version_id = version.id
+         )
        LEFT JOIN registry_approvals AS approval ON approval.id = activation.approval_id
        WHERE state.singleton_id = 1`
     ),
@@ -417,7 +370,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
       `SELECT version.id, version.attempt, version.created_at, version.validated_at
        FROM registry_versions AS version
        WHERE version.id IN (${AWAITING_ACTIVATION})
-       ORDER BY version.created_at DESC`
+       ORDER BY version.created_at DESC, version.attempt DESC, version.id DESC`
     ).bind(MAX_CANDIDATES),
     /*
      * What each of them would stop serving, switched on: every market the
@@ -464,7 +417,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
     db.prepare(
       `SELECT version.id, version.source_commit_sha, version.attempt, version.created_at
        FROM registry_versions AS version
-       WHERE version.id = (SELECT id FROM registry_versions ORDER BY created_at DESC, attempt DESC LIMIT 1)
+       WHERE version.id = (SELECT id FROM registry_versions ORDER BY created_at DESC, attempt DESC, id DESC LIMIT 1)
          AND version.status = 'invalid'
          AND NOT EXISTS (
            SELECT 1 FROM validation_results AS result
@@ -511,7 +464,6 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   const config      = registryConfig(env);
   const upstreamAge = ageOf(stateRow?.last_upstream_checked_at ?? null, now);
   const interval    = config.upstreamIntervalSeconds;
-  const failure     = await notificationFailureOf(deps, config.webhook);
 
   const marketsOpen  = countsBy(unreviewedMarkets.results as CountRow[] | undefined, 'markets');
   const networksOpen = countsBy(unreviewedNetworks.results as CountRow[] | undefined, 'networks');
@@ -605,16 +557,6 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   if (upstreamAge === null || upstreamAge > interval * 2) {
     alerts.push('sync-overdue');
   }
-  if (failure !== null) {
-    /*
-     * A move went live, or an approval was given, and the channel was not
-     * told: the webhook refused the message or did not answer — a webhook
-     * revoked, most often — and a channel that has stopped hearing says
-     * nothing by itself. It holds until a later message is sent, a move's
-     * or an approval's.
-     */
-    alerts.push('notification-failing');
-  }
 
   return {
     environment:   env.ENVIRONMENT,
@@ -630,7 +572,20 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
     },
     cache,
     sync: {
-      lastRun:            runRow === null ? null : lastRunOf(runRow, now),
+      lastRun: runRow === null ? null : {
+        id:                runRow.id,
+        registryVersionId: runRow.registry_version_id,
+        status:            runRow.status,
+        outcome:           runRow.outcome,
+        startedAt:         runRow.started_at,
+        completedAt:       runRow.completed_at,
+        ageSeconds:        ageOf(runRow.completed_at ?? runRow.started_at, now) ?? 0,
+        failedCount:       runRow.failed_count,
+        expectedCount:     runRow.expected_count,
+        completedCount:    runRow.completed_count,
+        lastError:         runRow.last_error,
+        leaseExpiresAt:    runRow.lease_expires_at,
+      },
       upstreamCheckedAt:  stateRow?.last_upstream_checked_at ?? null,
       upstreamAgeSeconds: upstreamAge,
       intervalSeconds:    interval,
@@ -643,10 +598,10 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
     },
     candidates: { importing: unreviewed, validated: awaiting, invalid: invalidCount },
     chainCheck,
-    notifications: { webhook: config.webhook, failure },
+    notifications: { webhook: config.webhook },
     alerts,
   };
 }
 
 export type { Alert, RegistryStatus };
-export { registryStatus, syncRunSummary };
+export { registryStatus };
