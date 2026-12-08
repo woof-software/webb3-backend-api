@@ -22,6 +22,7 @@ import type { CollateralMarks } from './collateral-decisions.js';
 import { markedMarket, markedNetwork, markedRepresentation } from './collateral-decisions.js';
 import type { RecordedKind } from './decision-records.js';
 import { conflict } from './errors.js';
+import type { MarketOfChain } from './inactive-market-repository.js';
 import type { TokenOfChain } from './token-policy-repository.js';
 import { registryHeaders } from './version-headers.js';
 import type { VersionRef } from './version-headers.js';
@@ -96,7 +97,8 @@ type RegistryContext = {
    * the collaterals of the active version with (collateral-decisions.ts):
    * read from D1, or during an outage from the record the Worker keeps of
    * each kind (decision-records.ts). `record` keeps a kind's record after a
-   * command, by whether it `changed` a decision, and never fails the command.
+   * command, by whether it `changed` a decision, a kind about a collateral or
+   * the inactive markets alike, and never fails the command.
    */
   marks:  () => Promise<{ marks: CollateralMarks, recorded: boolean }>,
   record: <Subject>(kind: RecordedKind<Subject>, changed: boolean) => Promise<void>,
@@ -308,6 +310,10 @@ function tokenOfChain(chainId: string, tokenAddress: string): TokenOfChain {
 
 function collateralOf(chainId: string, cometAddress: string, tokenAddress: string): CollateralOfComet {
   return { chainId: chainIdOf(chainId), cometAddress: addressOf(cometAddress), tokenAddress: addressOf(tokenAddress) };
+}
+
+function marketOfChain(chainId: string, cometAddress: string): MarketOfChain {
+  return { chainId: chainIdOf(chainId), cometAddress: addressOf(cometAddress) };
 }
 
 /*
@@ -766,6 +772,7 @@ export {
   getVersion,
   getVersions,
   getVersionDetail,
+  marketOfChain,
   postActivation,
   postApproval,
   postValidate,
