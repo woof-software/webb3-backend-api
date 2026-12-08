@@ -24,7 +24,7 @@ import { RequestCatalog, catalogHeadersOf, requestCatalog } from './registry/req
 import { summaryDecisions } from './registry/summary-tokens.js';
 import type { SummaryDecisions } from './registry/summary-tokens.js';
 
-import * as Evaluator from './evaluator.js';
+import type * as Evaluator from './evaluator.js';
 
 /*
  * Handlers must declare the sets of computations upon which they depend.
@@ -446,7 +446,7 @@ async function unsafeRoute(
      */
     const evaluator = instantiateEvaluator('mainnet', { flags: { ...context.flags, ...ROUTE_EVALUATOR_FLAGS } });
     const handler   = handlerMappings[resourceApi][strippedEndpointSuffix];
-    const decisions = () => summaryDecisions({ ...cacheDepsOf(context.env, context.debug), defer: context.waitUntil }, context.requestId);
+    const decisions = () => summaryDecisions({ ...cacheDepsOf(context.env, context.debug), defer: context.waitUntil }, context.requestId, registry.staleFor());
     return handler(data, { ...context, evaluator, decisions });
   }
 

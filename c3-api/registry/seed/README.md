@@ -41,10 +41,12 @@ repository, and they reach neither `dist` nor the bundle.
 Steps 2 and 3 of
 [the first bring-up](../../REGISTRY_RUNBOOK.md#bringing-an-environment-up-for-the-first-time),
 from the root of a checkout: check that the draft holds every market of the
-file under the Comet the companion names, then send it.
+file under the Comet the companion names, then send it, each request behind
+the runbook's routing check, in the same command, as every request there
+that carries a token is.
 
 ```sh
-curl -s -X PUT "$API/registry/v1/admin/versions/$V/overlays" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PUT "$API/registry/v1/admin/versions/$V/overlays" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @c3-api/registry/seed/production.json | jq '.error // {changed, unreviewed}'
 ```
@@ -64,14 +66,14 @@ holds, the networks, the markets and their `expectedDigests` together — a key
 in `expectedDigests` without its document is refused with `400`:
 
 ```sh
-curl -sS "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > changes.json
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > changes.json &&
 jq --slurpfile changes changes.json '
-  ([ $changes[0].networks.added[] | tostring ] + [ $changes[0].markets.added[].scope ]) as $held
+  ([ $changes[0].networks.added[].chainId | tostring ] + [ $changes[0].markets.added[].scope ]) as $held
   | (.networks, .markets, .expectedDigests) |= with_entries(select(.key | IN($held[])))
 ' c3-api/registry/seed/production.json > seed.json
 ```
 
-and send `seed.json` the same way. What it leaves out stays switched off, and
+and send `seed.json` as [Sending it](#sending-it) does, with `--data-binary @seed.json`. What it leaves out stays switched off, and
 is described after the bring-up
 ([REGISTRY_RUNBOOK.md](../../REGISTRY_RUNBOOK.md#describing-a-new-market)).
 
@@ -144,7 +146,7 @@ and the two feeds of Ethereum they write in lowercase.
 | `baseAsset.isWrappedNative` | The base asset is the chain's wrapped native token: WETH on Ethereum and its L2s, WPOL, WMNT, WRON |
 | `rewardPriceFeed` | The COMP feed the constants name for the market. Its quote is `usd`, but `base` where the feed's `description()` reads COMP / ETH: the WETH markets of Ethereum and Linea. Decimals cannot tell them apart — mainnet's COMP / ETH answers with 18, Linea's with 8, as COMP / USD does. None where rewards are off |
 | A network's `displayName` | Its name as the frontend shows it |
-| `assetDisplayOverrides`, `unwrappedCollateralAssets` | How the frontend shows a network's assets, and the collateral a user may supply unwrapped for the bulker to wrap: copied from the same frontend commit's `src/constants/chains.ts`, the only place they existed. Nothing in the API reads them; the registry serves them so the frontend stops deciding them on its own. A display address of zero shows a wrapped native token as the chain's own |
+| `assetDisplayOverrides`, `unwrappedCollateralAssets` | How the frontend shows a network's assets, and the collateral a user may supply unwrapped for the bulker to wrap: copied from the same frontend commit's `src/constants/chains.ts`, the only place they existed. The API reads of them only the overrides that rename a token in place, at its own address, for the names transaction history gives; the registry serves them so the frontend stops deciding them on its own. A display address of zero shows a wrapped native token as the chain's own |
 | `priceExceptions` | The feeds `asset-price.ts` refused to read, each with the provenance it was added with. None expires |
 
 Where a value departs from those rules, or they need saying for one market:
@@ -169,12 +171,12 @@ Where a value departs from those rules, or they need saying for one market:
 ## Where it came from
 
 Frozen on 2026-10-20, offline, from the proposal `src/registry/bootstrap.ts`
-made at dev `56d75ffc2ba36d83c5ca0454c24defa8fdcd133a` — what its route
-answered under `bundle` — for a first import of develop's markets: the 31
-that `GET /market/all-networks/all-contracts/summary` listed on develop that
-day, without its two test markets, `1/usdc-test-collateral-revert` and
-`1/usdc-test-base-revert`, which no other source has. The proposal's digest
-was `4897101575bb1d21`, and it left nothing to decide.
+made at commit `56d75ffc2ba36d83c5ca0454c24defa8fdcd133a` — what its route
+answered under `bundle` — for a first import of the markets a development
+deployment served: the 31 that `GET /market/all-networks/all-contracts/summary`
+listed there that day, without its two test markets, which no other source
+has. The proposal's digest was `4897101575bb1d21`, and it left nothing to
+decide.
 
 From that bundle, the file differs in three ways, none of which changes a
 decision: every document is as the overlay parsers return it, which reorders
@@ -194,12 +196,12 @@ proposal after parsing. `bootstrap.ts` and the proposal routes were removed
 after that commit, so the file is now changed by hand
 ([Changing it](#changing-it)).
 
-Develop's summary serves the 29 markets with the same labels: 174 of 174
-values — display name, base asset name, wrapped native, slug, default,
-institutional — are equal. One decision is known to differ from develop's
-overlays: develop quotes `59144/weth`'s reward feed in `usd`, which it
-inherited from before the proposal quoted it in the base asset, and the file
-says `base`, which is right
+That deployment's summary serves the 29 markets with the same labels: 174 of
+174 values — display name, base asset name, wrapped native, slug, default,
+institutional — are equal. One decision is known to differ from its
+overlays: it quotes `59144/weth`'s reward feed in `usd`, which it inherited
+from before the proposal quoted it in the base asset, and the file says
+`base`, which is right
 ([REGISTRY_RUNBOOK.md](../../REGISTRY_RUNBOOK.md#when-something-goes-wrong),
 Linea WETH's reward price).
 
@@ -207,23 +209,22 @@ Linea WETH's reward price).
 
 [`production.deprecated-collaterals.json`](./production.deprecated-collaterals.json)
 holds the collaterals the app left out by a list of its own until the
-registry served them (Linear COM-18): 20 collaterals of the USDT, USDC,
-WBTC, wstETH and USDS markets of Ethereum, each `"isDeprecated": true`,
-under one reason. It is a list as
-`GET /registry/v1/admin/deprecated-collaterals` exports one, which
-`POST …/deprecated-collaterals/review` and `…/apply` take as it is: each row
-names its chain, its Comet, the market's key, the token and its symbol, the
-addresses lowercase.
+registry served them: 20 collaterals of the USDT, USDC, WBTC, wstETH and
+USDS markets of Ethereum, each `"isDeprecated": true`, under one reason.
+It is a list as `GET /registry/v1/admin/deprecated-collaterals` exports one,
+which `POST …/deprecated-collaterals/review` and `…/apply` take as it is:
+each row names its chain, its Comet, the market's key, the token and its
+symbol, the addresses lowercase.
 
 It is not part of the seed, since a collateral can be marked only while a
-version that holds it is on. Step 7 of
-[the first bring-up](../../REGISTRY_RUNBOOK.md#7-mark-the-initial-deprecated-collaterals)
-sends it once step 5 has switched the seed's version on, from the root of a
-checkout: a review of the file as it is, then an apply of what the review
-shows as changes.
+version that holds it is on. Step 8 of
+[the first bring-up](../../REGISTRY_RUNBOOK.md#8-mark-the-initial-deprecated-collaterals)
+sends it once step 6 has switched the seed's version on, from the root of a
+checkout, each request behind the runbook's routing check: a review of the
+file as it is, then an apply of what the review shows as changes.
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/deprecated-collaterals/review" \
+rm -f review.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/deprecated-collaterals/review" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @c3-api/registry/seed/production.deprecated-collaterals.json > review.json
 ```
@@ -252,28 +253,29 @@ USDC, WETH, USDT and WBTC: the review resolves the 12 rows of those markets
 and names the 8 of the wstETH and USDS markets as problems, apply refuses
 the file whole, and the 12 apply as written. Only a version imported from
 the source holds the other two markets, so their rows are checked there: by
-the review of step 7, and before an environment depends on the file, by
+the review of step 8, and before an environment depends on the file, by
 [the preflight](../../REGISTRY_RUNBOOK.md#the-preflight).
 
 ## The inactive markets
 
 [`production.inactive-markets.json`](./production.inactive-markets.json)
-holds the markets the app listed apart by its own list of chains,
-`INACTIVE_CHAIN_IDS`, until the registry served them (Linear COM-19): every
-market the seed holds on Unichain, Polygon, Ronin, Mantle, Linea and Scroll,
-ten of them, each `"isInactive": true`, under one reason. It is a list as
+holds the markets the app listed apart by its own list of chains until the
+registry served them: every market the seed holds on Unichain, Polygon,
+Ronin, Mantle, Linea and Scroll, ten of them, each `"isInactive": true`,
+under one reason. It is a list as
 `GET /registry/v1/admin/inactive-markets` exports one, which
 `POST …/inactive-markets/review` and `…/apply` take as it is: each row names
 its chain, its Comet, lowercase, and the market's key.
 
 It is not part of the seed, since a market can be marked only while a version
-that holds it is on. Step 8 of
-[the first bring-up](../../REGISTRY_RUNBOOK.md#8-mark-the-initial-inactive-markets)
-sends it right after step 7, from the root of a checkout: a review of the
-file as it is, then an apply of what the review shows as changes.
+that holds it is on. Step 9 of
+[the first bring-up](../../REGISTRY_RUNBOOK.md#9-mark-the-initial-inactive-markets)
+sends it right after step 8, from the root of a checkout, each request behind
+the runbook's routing check: a review of the file as it is, then an apply of
+what the review shows as changes.
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/inactive-markets/review" \
+rm -f review.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/inactive-markets/review" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @c3-api/registry/seed/production.inactive-markets.json > review.json
 ```
@@ -302,5 +304,5 @@ market alone of them: the review resolves that row and names the other nine
 by the chains the fixture does not hold, apply refuses the file whole, and
 Scroll's row applies as written. Only a version imported from the source
 holds the other nine, so their rows are checked there: by the review of step
-8, and before an environment depends on the file, by
+9, and before an environment depends on the file, by
 [the preflight](../../REGISTRY_RUNBOOK.md#the-preflight).

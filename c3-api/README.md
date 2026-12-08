@@ -9,6 +9,7 @@ used by the Compound III frontend. See [./API.md](./API.md).
 # Getting Started
 
 Install dependencies with Node.js 22 or newer:
+
 ```sh
 npm install
 ```
@@ -17,6 +18,7 @@ The worker reads its markets from the registry in its D1 database, and the
 chain through the node provider proxy, so a local run needs both.
 
 Create the local database, with every migration applied:
+
 ```sh
 npm run d1:migrate:local
 ```
@@ -26,6 +28,7 @@ its provider keys in `../node-provider-proxy/.dev.vars` (see
 [Configuration](../node-provider-proxy/README.md#configuration) in its
 README). It is a package of its own, so its dependencies are installed there,
 the first time, before it starts:
+
 ```sh
 cd ../node-provider-proxy
 npm install
@@ -34,6 +37,7 @@ npm start -- --port 8788
 
 Then, in a second terminal and from this directory, run a local
 auto-reloading development build of the worker bound to it:
+
 ```sh
 npx wrangler dev --local -c wrangler.local-proxy.toml entrypoint.ts
 ```
@@ -47,12 +51,20 @@ With neither, every read of the chain fails.
 
 Every market route answers `503 REGISTRY_NOT_ACTIVE` until a registry
 version is active. Bring one up as an operator brings up an environment: put
-the hash of an admin token of your own into `.dev.vars` before starting the
-worker ([The admin token](./REGISTRY_RUNBOOK.md#the-admin-token)), and follow
+the hashes of two admin tokens of your own into `.dev.vars`, as entries of
+`COMET_REGISTRY_ADMIN_TOKENS` with the role `admin` under two names — one
+approves the version and the other switches it on — before starting the
+worker ([The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and follow
 [Bringing an environment up for the first time](./REGISTRY_RUNBOOK.md#bringing-an-environment-up-for-the-first-time)
-with `API=http://localhost:8787`.
+from the root of the checkout, with your first token in `TOKEN`, and your
+second in it for step 5, the scripts its requests check the routing with
+built,
+`(cd c3-api && npx tsc -p tsconfig.scripts.json)`, and
+`export API=http://localhost:8787 NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1`:
+`NO_PROXY` and `no_proxy` keep the token off any proxy set for plain http.
 
 Then hit an endpoint:
+
 ```
 curl 'http://localhost:8787/market/{network}/{contract}/summary'
 ```
@@ -82,10 +94,15 @@ of every change, and `0007` renames them deprecated collaterals: tables,
 columns, view, indexes and triggers alike. `0008` stores which collaterals of
 which Comets an administrator has hidden from token discovery, with the audit
 of every change, and `0009` which markets an administrator has marked
-inactive, with the audit of every change. The Agreements migration takes the
-next free number.
+inactive, with the audit of every change. `0011` adds the approvals an
+activation needs, and `0012` takes approvals and moves in the order the
+database recorded them, and an approval's expiry by the database's clock as
+well. An environment that applied them first applies `0005` to `0009` after
+them: `wrangler d1 migrations apply` applies every file not applied yet, by
+name. `0010` is left to work merged later.
 
 Apply migrations to the local Miniflare database under `.wrangler/state`:
+
 ```sh
 npm run d1:migrate:local
 npx wrangler d1 execute APP_DB --local --command "PRAGMA foreign_key_check;"
@@ -93,27 +110,38 @@ npx wrangler d1 execute APP_DB --local --command "PRAGMA foreign_key_check;"
 
 Remote migrations always name the environment and must run before the
 worker release that needs them:
+
 ```sh
 npm run d1:migrate:stage
 npm run d1:migrate:production
 ```
 
-CI applies the migrations before it deploys, so a migration has to work with
-the release deployed before it, which serves until the deploy that follows.
-`0009`, like `0008`, only adds objects of its own — tables, their indexes and
-triggers, and a view — and no trigger on a table an earlier one created.
+A migration has to work with the release deployed before it, which serves
+until the deploy that follows. `0009`, like `0008`, only adds objects of its
+own — tables, their indexes and triggers, and a view — and no trigger on a
+table an earlier one created.
 
-The Comet registry also binds `kv_registry` for its snapshot cache, its
-last check of the chain, and the deprecated and the hidden collateral
-decisions and the inactive markets it last recorded, two rate limiters for
-its administrative routes, and an hourly Cron trigger for its resumable sync.
+The Comet registry also binds `kv_registry` for its snapshot cache, its last
+check of the chain, and the deprecated and the hidden collateral decisions
+and the inactive markets it last recorded, two rate limiters for its
+administrative routes, and an hourly Cron trigger for its resumable sync.
 `REGISTRY_ADMIN_AUTH_RATE_LIMITER` counts every request under
-`/registry/v1/admin/` before its token is checked, 60 a minute for each
+`/registry/v1/admin/` that comes over `https`, or over `http` to a worker
+run on your own machine, before its token is checked, 60 a minute for each
 client address (`CF-Connecting-IP`; an IPv6 client by its /64), so wrong
 tokens and unknown paths are paid for too; `REGISTRY_ADMIN_RATE_LIMITER`
-counts every authenticated one, reads as well as commands, 30 a minute for
-each admin token and route family. Every environment gives each its own
-namespace id. One invocation imports
+counts every authenticated one on a route its token's role reaches, reads as
+well as commands, 30 a minute for each admin token and route family. Every
+environment gives each its own namespace id. Both are Workers Rate Limiting
+bindings, and count approximately: each Cloudflare location counts on its
+own, and, in the words of Cloudflare's
+[Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
+page (last updated Nov 12, 2026), "Counts are eventually consistent: each
+check uses a local count, and updates reach other running instances in the
+background." A fast burst therefore gets past a budget before the refusals
+start ([API.md](./API.md#registry-v1)). A strict count would take a Durable
+Object in front of every administrative request, which tokens of 32 random
+bytes do not need. One invocation imports
 `COMET_SYNC_MARKETS_PER_INVOCATION` markets and leaves the rest to the next
 one, resuming from the checkpoints in `APP_DB`; upstream is checked for a new
 commit once per `COMET_UPSTREAM_CHECK_INTERVAL_S`. The chain is read again for
@@ -140,20 +168,32 @@ it, open.
 
 The registry's numbers — `COMET_SYNC_LEASE_SECONDS`,
 `COMET_SYNC_MARKETS_PER_INVOCATION`, `COMET_UPSTREAM_CHECK_INTERVAL_S`,
-`REGISTRY_SNAPSHOT_CACHE_TTL_S` and `REGISTRY_STALE_FALLBACK_MAX_S` — are
-whole numbers, and unset or empty is the default. A value that is not one is
+`REGISTRY_SNAPSHOT_CACHE_TTL_S`, `REGISTRY_STALE_FALLBACK_MAX_S` and
+`COMET_REGISTRY_APPROVAL_TTL_S`, how long an approval lets its version be
+switched on, a day by default and a week at most — are whole numbers, and
+unset or empty is the default. A value that is not one is
 never used: the import refuses to start over one of its own, a read takes
 the default in its place, and `GET /registry/v1/admin/status` names it under
 the alert `configuration-invalid`, as it does a `COMET_SOURCE_REPOSITORY` or
-`COMET_SOURCE_REF` that names no source.
+`COMET_SOURCE_REF` that names no source, and a `COMET_REGISTRY_WEBHOOK_URL`
+that is not an `https` URL, or carries a username or a password, to which
+nothing is announced. That one is a
+secret: correct it by putting it again, as step 3 of
+[Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes) does, rather
+than by a deploy.
 
 The secrets, and every other value an environment sets outside
 `wrangler.toml` — the registry's among them, such as
-`COMET_REGISTRY_ADMIN_ACTOR` — are listed in
+`COMET_GITHUB_TOKEN` and `COMET_REGISTRY_WEBHOOK_URL` — are listed in
 [./.dev.vars.example](./.dev.vars.example). Copy it to
-`.dev.vars` for local runs; deployed environments set them with
-`npx wrangler secret put <NAME> --env <environment>`, never in
-`wrangler.toml`. Stage and production set `COMET_GITHUB_TOKEN`: without a
+`.dev.vars` for local runs. Deployed environments set them, never in
+`wrangler.toml`, from `c3-api`, with the account check of
+[Before you start](./REGISTRY_RUNBOOK.md#before-you-start) first:
+`npx tsc -p tsconfig.scripts.json && ENVIRONMENT=<environment> node dist/scripts/environment-address.js > /dev/null && npx wrangler kv key list --binding kv_mainnet --env <environment> --remote --prefix account-check > /dev/null && npx wrangler secret put <NAME> --env <environment>`.
+The admin token list, `COMET_REGISTRY_ADMIN_TOKENS`, goes in
+only as step 4 of [The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)
+puts it, after its check. Every deployed environment sets
+`COMET_GITHUB_TOKEN`: without a
 token GitHub allows 60 API requests an hour per address, and a Worker shares
 its address with every other Worker that leaves Cloudflare through it.
 
@@ -161,6 +201,7 @@ Run the worker with the scheduled-event test route and trigger the Cron
 handler locally — with the node provider proxy on this machine, add
 `--test-scheduled` to the command in [Getting Started](#getting-started)
 instead of `npm run start:scheduled`:
+
 ```sh
 npm run start:scheduled
 curl "http://localhost:8787/cdn-cgi/handler/scheduled?cron=0+*+*+*+*"
@@ -187,9 +228,8 @@ stays far inside its subrequests. The history of every market, with none of
 its days cached, stays inside them as well: three calls to the proxy per
 market and one per network, beside four KV operations for each day of each
 market — about 3,600 subrequests for the 29 markets of the source over 30
-days. A `[limits]` section changes them for one Worker, as
-`woof.wrangler.toml` does for the woof deployment: a million subrequests and
-60 seconds of CPU an invocation.
+days. A `[limits]` section changes them for one Worker, for example to a
+million subrequests and 60 seconds of CPU an invocation.
 
 # The Comet Market Registry
 
@@ -221,22 +261,29 @@ What that means for the endpoints:
 - an address the active version does not describe is not a market, and is
   refused with `400`, on any network;
 - transaction history cursors carry the version they were issued against,
-  and the markets it reads. A cursor stays valid across versions that read
-  the same markets; one from a version that read others is refused with
-  `409 REGISTRY_VERSION_CHANGED` and the client restarts pagination. So is a
-  cursor issued before the registry, which carries no version, whatever it
-  reads;
+  the markets it reads, and the block their ranges of logs are counted
+  from. A cursor stays valid across versions that read the same markets
+  from the same blocks; one from a version that read others, or counted
+  from another block, is refused with `409 REGISTRY_VERSION_CHANGED`,
+  whatever mainnet market its `markets[]` names, and the client restarts
+  pagination. So is a cursor issued before the registry, which carries no
+  version, whatever it reads;
 - a market summary, and each day of its history, takes what the market's
-  collateral is and the feed that prices its base asset from the version;
-  what the Comet holds, the feed it reads for each collateral at the block,
-  and the prices are read on chain. Its totals are given in the market's
-  quote unit and, beside them, in USD. A collateral the Comet listed after
-  the import is left out until a version describes it, and transaction
-  history reads the amounts of a token no version describes at the decimals
-  the token reports ([API.md](./API.md));
+  collateral is from the version, and the feed that prices its base asset in
+  the market's unit from the version too, or, where that one reverts, the
+  one its Comet names at the block, and, on a market quoted in its base
+  asset, the USD feed from the version alone; what the Comet holds, the feed
+  it reads for each collateral at the block, and the prices are read on
+  chain. Its totals are given in the market's quote unit and, beside them,
+  in USD. A collateral the Comet listed after the import is left out until a
+  version describes it. Transaction history reads a token's amounts at the
+  decimals the version states for it on a market of the network that is not
+  disabled, or, where no such market has it, at those the token reports
+  ([API.md](./API.md));
 - routes that resolve no market — V2 and gas price — never read `APP_DB`,
-  and governance reads it only to name the markets of proposal actions, and
-  the tokens and price feeds the static constants do not name. The proposal
+  and governance reads it only to describe proposal actions: to name their
+  markets, and the tokens and price feeds the static constants do not name,
+  and to take the decimals of every token the version holds. The proposal
   list, and the vote receipts with their proposals (`with_proposal_data`),
   describe the actions of the page they answer again, with the markets of
   the active version merged in, with every token they name and every feed
@@ -245,22 +292,34 @@ What that means for the endpoints:
   markets it holds without serving them, each by its contract name, or its
   label where it has none, their tokens by their symbols and their feeds as
   `PriceFeed`, each linked at its address checksummed, and a cap or an
-  amount of a token is written at the decimals the version read. Of the
-  tokens and feeds, the constants keep only these: COMP on every chain that
-  has one, WETH on Ethereum, Optimism and Base, ETH and the other
+  amount of a token is written at the decimals the version read. Of a
+  mainnet's tokens and feeds, the constants keep only these: COMP on every
+  chain that has one, WETH on Ethereum, Optimism and Base, ETH and the other
   underlyings of the V2 cTokens, Arbitrum's bridged USDC (USDC.e), which
   its chain names as it does native USDC, and on Ethereum the tokens and
   the two feeds they write in lowercase — cbBTC, USDe, tBTC, LBTC, pumpBTC,
   wstETH, cbETH, KNC and stETH — whose links keep that case. Such a token
   keeps the constants' name and link, and takes the version's decimals
-  where the version holds it. A market the active version does not hold,
-  and a token or feed neither it nor the constants name, shows as its
-  address. While the registry cannot be read, so does every one the
-  constants do not keep, and the cap of such a token is written at 18
-  decimals: every action is then described against the constants alone, by
-  the build answering rather than the one that cached it, and the answer is
-  given all the same. A governance path that names as its contract an
-  address the constants do not keep — a Comet, a token or a feed, such as
+  where the version holds it. A Comet the version holds is a token too, at
+  the decimals of its base asset: a cap or an amount of it is written as a
+  token's is. Where another market lists such a Comet as a collateral, it
+  keeps its market's name if the version serves that market, and is named as
+  that token if it holds it disabled. A transfer of uint256's maximum is
+  shown as it was made, whatever the token: a Comet reads that amount as the
+  whole balance. An amount transferred, a cap or a V2 market's reserve
+  reduction that two decimals would write as 0.00, although it is not zero,
+  is written in full. A market the active version does not hold, and a token
+  or feed neither it nor the constants name, shows as its address. While the
+  registry cannot be read, or no version is active, so does every one the
+  constants do not keep, and the cap `updateAssetSupplyCap` sets for such a
+  token, or an amount of it bridged, is written at 18 decimals: every action
+  is then described against the constants alone, by the build answering
+  rather than the one that cached it, and the answer is given all the same.
+  Three feeds show as their address whether the registry answers or not,
+  since the constants no longer name them and no market of the version reads
+  them: COMP / wstETH on Ethereum, AERO / USD on Base and USDe / USD on
+  Mantle. A governance path that names as its contract an address the
+  constants do not keep — a Comet, a token or a feed, such as
   `/governance/ethereum-mainnet/{comet}/proposals` — is refused with `400`
   `Error: Contract address not known`, as any address the constants do not
   know is.
@@ -366,7 +425,7 @@ answers without `0009` with every market active, and logs why.
 
 During an outage `/active` and the market reads mark deprecated and hidden
 collaterals by the decisions the worker last recorded in `kv_registry`, in a
-record of each kind. Every command that decides about a collateral records
+record of each kind. Every command that changes a collateral decision records
 its kind's once it has committed. An isolate checks a record against the
 decisions it reads whenever they are not the ones it last found there or
 wrote, and every five minutes besides, and writes them only where the record
@@ -374,20 +433,58 @@ differs: KV takes one write a second to a key, and the isolates of a deploy,
 starting together, mostly find the record right. KV also keeps whichever
 write reaches it last, so a read that began before a decision and wrote after
 it puts back the decisions before it, until the next check puts that right,
-within about five minutes while the reads go on. An answer that could read
-the version but not the decisions, of one kind or both, is marked the same
-way, as `X-Registry-Stale: 0`, and one with either kind not recorded to
-answer with is `503 UPSTREAM_UNAVAILABLE`. `/summary` answers whether each
-market is inactive from the record of the inactive markets in the same way,
-which every command that decides about a market keeps, and marks the answer
-the same way; with nothing recorded it answers every market active rather
-than `503`. With the window at `0` nothing is recorded, and nothing is
-answered from the records.
+within about five minutes while the reads go on. The records answer only
+beside the version the database last named, and so only within the fallback
+window after it named it, with the decisions as last recorded: a read that
+could read the version but not the decisions, of one kind or both, is
+`503 UPSTREAM_UNAVAILABLE`, as is one with either kind not recorded to answer
+with. `/summary` answers whether each market is inactive from the record of
+the inactive markets in the same way, which every command that changes a
+market's decision keeps; where that record cannot answer, it answers every
+market active rather than `503`. With the window at `0` nothing is recorded,
+and nothing is answered from the records.
 
-An operator changes what the API serves by importing, reviewing, validating
-and activating a version; see the admin routes in [./API.md](./API.md). The
-step-by-step procedure, with what to expect at each step and what to do when
-something else happens, is [./REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md).
+An operator changes what the API serves by importing, reviewing, validating,
+approving and activating a version; see the admin routes in
+[./API.md](./API.md). Each administrative token has a name and a role, and
+an environment lists its tokens in the secret `COMET_REGISTRY_ADMIN_TOKENS`
+([The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)); without that
+list, the admin API refuses every request. It takes requests over `https`
+only, and refuses one sent over plain `http` before reading its token —
+anywhere but at `localhost`, `127.0.0.1` and `[::1]`, where a worker run on
+your own machine is reached over `http`. Every change a token makes is
+recorded under its name, but for a validation, which decides nothing and
+records only its checks; its role — `monitor`, `reader`, `operator` or
+`admin` — bounds the routes it may call. The step-by-step procedure, with
+what to expect at each step and what to do when something else happens, is
+[./REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md).
+
+A version is switched on by two people: an admin approves it, and an admin
+of another name activates it while the approval is in force, a day unless
+`COMET_REGISTRY_APPROVAL_TTL_S` says otherwise. The approval names the
+version on that its giver read the changes against and the snapshot those
+changes were of, is of the change from that version to that snapshot, and
+lets one activation through. A
+rollback needs nobody's approval, so that undoing a bad version takes one
+person, but it goes back one step only: to the version the one on replaced
+when it was last activated, if that is older. Going further back takes
+another rollback, and each is announced. The code holds these rules for
+every move, and migrations `0011` and `0012` hold them in the database too
+from an environment's first approval on. A decision about a token or a
+collateral ([Token Visibility](#token-visibility)) is one admin's: it takes
+effect as soon as it is made, needs nobody's approval, and is not announced.
+
+Every activation and rollback that changes what is served is announced
+once its command has answered — one whose command failed is not, even one
+the database made — to the webhook `COMET_REGISTRY_WEBHOOK_URL` names — a
+Slack incoming webhook for the team's channel: who switched which version
+on, in place of which, who approved it, which networks and markets that
+added, removed or changed, and last, why ([API.md](./API.md#registry-v1)).
+So is every approval, once it is given. The message is best
+effort, sent once and given up after 5 seconds, and fails no command; the
+audit is the record, and a message given up is logged as
+`registry notification failed`
+([Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes)).
 
 ## Bringing a registry up from nothing
 
@@ -399,7 +496,8 @@ decision, inherited from the active version, a market's for the Comet they
 were made for. A market no version has reviewed — a deployment key the source
 has given another Comet among them — is written disabled, with every
 capability off, and marked unreviewed: its rows exist and can be reviewed in
-place, and until then it changes nothing the API serves.
+place, and until then it changes nothing the API serves but the descriptions
+of proposal actions that name its Comet, its tokens or its feeds.
 
 The first import of an environment has nothing to inherit, so every market
 arrives unreviewed. That run imports the whole source and then holds the
@@ -415,28 +513,34 @@ Those decisions are checked in as the body of `PUT /versions/{id}/overlays`,
 [`registry/seed/production.json`](./registry/seed/README.md), with each
 market's Comet beside it in `production.comets.json`. The operator checks
 that the candidate holds the seed's markets and sends the file, and nothing
-runs outside the environment but the requests:
+runs outside the environment but the requests, which the runbook sends
+behind a check of the routing, each in the same command:
 
 ```sh
 # 1. import the whole source in one request. The run ends "heldForReview";
 #    note the registryVersionId it answers
-curl -X POST .../registry/v1/admin/sync -H "Authorization: Bearer $TOKEN" \
+curl --disable -X POST .../registry/v1/admin/sync -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{}'
 
 # 2. check that the candidate holds every market of the seed, under the Comet
 #    production.comets.json names for it
-curl .../registry/v1/admin/versions/$VERSION/changes -H "Authorization: Bearer $TOKEN" \
+curl --disable .../registry/v1/admin/versions/$VERSION/changes -H "Authorization: Bearer $TOKEN" \
   | jq -r '.markets.added[] | "\(.scope) \(.market.contracts.comet)"'
 
 # 3. send the seed: every decision, one transaction
-curl -X PUT .../registry/v1/admin/versions/$VERSION/overlays \
+curl --disable -X PUT .../registry/v1/admin/versions/$VERSION/overlays \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @registry/seed/production.json
 
-# 4. validate, then activate. The first activation expects nothing to be on;
-#    a later one names the version that is
-curl -X POST .../registry/v1/admin/versions/$VERSION/validate ...
-curl -X POST .../registry/v1/admin/versions/$VERSION/activate ... \
+# 4. validate; one admin reads the changes and approves them, by the
+#    snapshot they are of, and another activates. The first approval and
+#    activation expect nothing to be on; later ones name the version that is
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/validate ...
+curl --disable .../registry/v1/admin/versions/$VERSION/changes ...
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/approve ... \
+  -H "Authorization: Bearer $APPROVER_TOKEN" \
+  -d '{"reason": "read its changes", "expectedActiveVersionId": null, "expectedSnapshotChecksum": "<snapshotChecksum of the changes>"}'
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/activate ... \
   -d '{"reason": "first registry version", "expectedActiveVersionId": null}'
 ```
 
@@ -451,9 +555,10 @@ came from, and why a value departs from its rule where one does. The quote
 units were read from the chain rather than the constants, which were wrong
 about them in places; labels and presentation data — asset display overrides
 and unwrapped collateral pairs — existed nowhere but the frontend, and were
-copied once from it at a named commit. Nothing in this API reads the
-presentation, but the first version already serves it, and the frontend stops
-being where it is decided.
+copied once from it at a named commit. Of the presentation, this API reads
+only the overrides that rename a token in place, at its own address:
+transaction history names such a token as the website does. The first version
+already serves all of it, and the frontend stops being where it is decided.
 
 Each document is complete, in the form the registry stores it, which is how
 `GET …/overlay` answers. The `PUT` writes all of them or none, in one D1
@@ -488,12 +593,12 @@ the new market — and the new network with it, since validation refuses a
 network nobody reviewed that serves a market — and validate:
 
 ```sh
-curl -X POST .../registry/v1/admin/sync ... \
+curl --disable -X POST .../registry/v1/admin/sync ... \
   -d '{"forceNewAttempt": true, "holdForReview": true, "reason": "review the new market"}'
 # a market of a chain no version described yet needs its network reviewed too
-curl -X PUT  .../registry/v1/admin/versions/$VERSION/networks/<chain>/overlay ...
-curl -X PUT  .../registry/v1/admin/versions/$VERSION/markets/<chain>/<key>/overlay ...
-curl -X POST .../registry/v1/admin/versions/$VERSION/validate ...
+curl --disable -X PUT  .../registry/v1/admin/versions/$VERSION/networks/<chain>/overlay ...
+curl --disable -X PUT  .../registry/v1/admin/versions/$VERSION/markets/<chain>/<key>/overlay ...
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/validate ...
 ```
 
 A new attempt at the same commit inherits what was reviewed for the attempts
@@ -529,41 +634,43 @@ on a row, review the diff, and apply the changes it shows. Apply writes the
 whole list in one D1 transaction, with one event per change, and refuses the
 whole list, writing nothing, if any row names a chain or a token the active
 version does not hold, names a token by a symbol that is not its own, or
-changes a decision without a reason:
+changes a decision without a reason. A list takes at most 500 rows: a longer
+export is reviewed and applied in parts. The runbook sends each request
+behind a check of the routing, in the same command
+([A reviewed list of strategic tokens](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-strategic-tokens)):
 
 ```sh
-curl -s "$API/registry/v1/admin/token-policies" -H "Authorization: Bearer $TOKEN" > token-policies.json
-# edit token-policies.json: "isStrategic": true on the approved tokens, and "reason"
-curl -s -X POST "$API/registry/v1/admin/token-policies/review" -H "Authorization: Bearer $TOKEN" \
+# 1. export every token of the active version, with its decision
+curl --disable .../registry/v1/admin/token-policies -H "Authorization: Bearer $TOKEN" > token-policies.json
+
+# 2. edit it: "isStrategic": true on the approved tokens, and "reason";
+#    then see what it would change, which writes nothing
+curl --disable -X POST .../registry/v1/admin/token-policies/review -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data @token-policies.json > review.json
-jq 'if .error then .error else .summary end' review.json
-# apply the rows the review shows as changes
-jq 'if .error then error("the review failed: \(.error.message)")
-    elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
-    elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
-    else {reason: null, policies: [.policies[] | select(.action == "change") | {chainId, tokenAddress, symbol, isStrategic: .requested, reason}]}
-    end' review.json > reviewed.json \
-  && curl -s -X POST "$API/registry/v1/admin/token-policies/apply" -H "Authorization: Bearer $TOKEN" \
-    -H 'Content-Type: application/json' --data @reviewed.json \
-  | jq 'if .error then .error else .summary end'
+
+# 3. apply the rows the review shows as changes, which the runbook's jq
+#    writes from review.json to reviewed.json
+curl --disable -X POST .../registry/v1/admin/token-policies/apply -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @reviewed.json
 ```
 
 Apply compares the list with the decisions in force when it runs, so review it
 right before applying it, and apply the rows the review shows as changes
 rather than the edited file: a decision someone makes on another token after
-the review then stays as it is. Applying a list again changes nothing. A list
-applies only where the active version holds every token it names, so the file
-kept for other environments is best reduced to the rows the list decides —
-the routes leave every token a list does not name as it is — and reviewed in
-each environment before it is applied there.
+the review then stays as it is. Applying a list again changes nothing while its
+decisions hold; after an answer that was lost, review it again before applying
+anything. A list applies only where the active version holds every token it
+names, so the file kept for other environments is best reduced to the rows the
+list decides — the routes leave every token a list does not name as it is — and
+reviewed in each environment before it is applied there.
 
 # Deprecated Collaterals
 
 An administrator can mark a collateral of a market deprecated: one the app
 no longer offers in that market, and keeps showing to a user who still holds
 some of it, so that it can be withdrawn. This replaces the list the frontend
-kept itself, which calls them legacy collateral (Linear COM-18), and which is
-also how it keeps wUSDM out of the USDT market now: that rule is the list's
+kept itself, which calls them legacy collateral, and which is also
+how it keeps wUSDM out of the USDT market now: that rule is the list's
 row for it, and so, once the list is applied, the decision `isDeprecated` on
 wUSDM in cUSDTv3. `/registry/v1/active` and the market reads mark every
 collateral with `isDeprecated`, by the decisions in force when they answer,
@@ -595,29 +702,29 @@ applying a list share the `policy` one, and the reads and the review count as
 reads. One collateral is marked with
 `PATCH …/networks/{chain_id}/markets/{comet}/collaterals/{token}/deprecated`,
 and a list is exported, reviewed without writing anything, and applied in one
-transaction:
+transaction, at most 500 rows at a time, each request behind the routing
+check, as the runbook sends it:
 
 ```sh
-curl -s "$API/registry/v1/admin/deprecated-collaterals" -H "Authorization: Bearer $TOKEN" > deprecated-collaterals.json
-# edit deprecated-collaterals.json: "isDeprecated": true on the deprecated collaterals, and "reason"
-curl -s -X POST "$API/registry/v1/admin/deprecated-collaterals/review" -H "Authorization: Bearer $TOKEN" \
+# 1. export every collateral of every market of the active version, with
+#    its decision
+curl --disable .../registry/v1/admin/deprecated-collaterals -H "Authorization: Bearer $TOKEN" > deprecated-collaterals.json
+
+# 2. edit it: "isDeprecated": true on the deprecated collaterals, and
+#    "reason"; then see what it would change, which writes nothing
+curl --disable -X POST .../registry/v1/admin/deprecated-collaterals/review -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data @deprecated-collaterals.json > review.json
-jq 'if .error then .error else .summary end' review.json
-# apply the rows the review shows as changes
-jq 'if .error then error("the review failed: \(.error.message)")
-    elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
-    elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
-    else {reason: null, collaterals: [.collaterals[] | select(.action == "change") | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isDeprecated: .requested, reason}]}
-    end' review.json > reviewed.json \
-  && curl -s -X POST "$API/registry/v1/admin/deprecated-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
-    -H 'Content-Type: application/json' --data @reviewed.json \
-  | jq 'if .error then .error else .summary end'
+
+# 3. apply the rows the review shows as changes, which the runbook's jq
+#    writes from review.json to reviewed.json
+curl --disable -X POST .../registry/v1/admin/deprecated-collaterals/apply -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @reviewed.json
 ```
 
 Apply compares the list with the decisions in force when it runs, as it does
 for token policies: a decision someone makes after the review is changed like
 any other row the list contradicts, and shows in the answer as a change. That
-is why the snippet applies only the rows the review shows as changes, as the
+is why step 3 applies only the rows the review shows as changes, as the
 runbook does
 ([A reviewed list of deprecated collaterals](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-deprecated-collaterals)).
 
@@ -628,7 +735,7 @@ collateral of one. It is checked in beside the registry seed, as
 20 collaterals of five Ethereum markets, with every Comet and token address,
 in a list the review and apply routes take as it is. A first bring-up
 reviews it and applies what it changes once its first version is on
-([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#7-mark-the-initial-deprecated-collaterals)),
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#8-mark-the-initial-deprecated-collaterals)),
 and the runbook says where each address comes from
 ([The initial list of deprecated collaterals](./REGISTRY_RUNBOOK.md#the-initial-list-of-deprecated-collaterals)).
 
@@ -670,38 +777,36 @@ is not hidden, without a row. Every change is written in one D1 transaction
 with its audit event, and migration `0008` enforces that in the database as
 `0007` does for deprecated collaterals, in tables of its own. It only adds
 them, so the release before it runs on beside them; a Worker rolled back to
-that release ignores the decisions, and discovery decides what they hid as
-that release does: by the deprecated decisions, then by its strategic mark
-and its value.
+that release ignores the decisions.
 
 The routes are those of the deprecated collaterals, under the same limiter
 budgets: hiding a collateral and applying a list share the `policy` one, and
 the reads and the review count as reads. One collateral is hidden with
 `PATCH …/networks/{chain_id}/markets/{comet}/collaterals/{token}/hidden`, and
 a list is exported, reviewed without writing anything, and applied in one
-transaction, with its rows under `hiddenCollaterals`, so that neither kind's
-review takes the other's file:
+transaction, at most 500 rows at a time, with its rows under
+`hiddenCollaterals`, so that neither kind's review takes the other's file.
+The runbook sends each request behind the routing check:
 
 ```sh
-curl -s "$API/registry/v1/admin/hidden-collaterals" -H "Authorization: Bearer $TOKEN" > hidden-collaterals.json
-# edit hidden-collaterals.json: "isHidden": true on the collaterals to hide, and "reason"
-curl -s -X POST "$API/registry/v1/admin/hidden-collaterals/review" -H "Authorization: Bearer $TOKEN" \
+# 1. export every collateral of every market of the active version, with
+#    its hidden decision
+curl --disable .../registry/v1/admin/hidden-collaterals -H "Authorization: Bearer $TOKEN" > hidden-collaterals.json
+
+# 2. edit it: "isHidden": true on the collaterals to hide, and "reason";
+#    then see what it would change, which writes nothing
+curl --disable -X POST .../registry/v1/admin/hidden-collaterals/review -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data @hidden-collaterals.json > review.json
-jq 'if .error then .error else .summary end' review.json
-# apply the rows the review shows as changes
-jq 'if .error then error("the review failed: \(.error.message)")
-    elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
-    elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
-    else {reason: null, hiddenCollaterals: [.hiddenCollaterals[] | select(.action == "change") | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isHidden: .requested, reason}]}
-    end' review.json > reviewed.json \
-  && curl -s -X POST "$API/registry/v1/admin/hidden-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
-    -H 'Content-Type: application/json' --data @reviewed.json \
-  | jq 'if .error then .error else .summary end'
+
+# 3. apply the rows the review shows as changes, which the runbook's jq
+#    writes from review.json to reviewed.json
+curl --disable -X POST .../registry/v1/admin/hidden-collaterals/apply -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @reviewed.json
 ```
 
 The runbook has the steps
 ([Hiding a collateral](./REGISTRY_RUNBOOK.md#hiding-a-collateral)). Every
-command records the hidden decisions in force in `kv_registry` once it has
+change records the hidden decisions in force in `kv_registry` once it has
 committed, apart from the deprecated ones, and `/active`, the market reads and
 `/summary` answer with that record while D1 cannot be reached
 ([What a request reads](#what-a-request-reads)). Nothing is hidden when an
@@ -712,15 +817,14 @@ environment is brought up: there is no list to seed.
 An administrator can mark a market inactive: one the app takes no new
 deposits or loans in and lists apart, while those who hold positions in it
 still withdraw and repay. This replaces the list of chains the frontend kept
-itself, `INACTIVE_CHAIN_IDS` (Linear COM-19), which listed apart every market
-of six chains. `/summary` says of every market, in all three forms and
-whatever it reads of it, whether it is inactive (`is_inactive`, right after
-`is_institutional`): `true` only for a market with an inactive decision in
-force, and `false` for every other one, as for every market while the
-decisions cannot be read. Nothing else changes: no public `/registry/v1` read
-carries the decision — only the inactive market routes under
-`/registry/v1/admin/` answer it, as `isInactive` — and the market's
-collaterals are decided and valued as any market's
+itself, which listed apart every market of six chains. `/summary` says of
+every market, in all three forms and whatever it reads of it, whether it is
+inactive (`is_inactive`, right after `is_institutional`): `true` only for a
+market with an inactive decision in force, and `false` for every other one,
+as for every market while the decisions cannot be read. Nothing else changes:
+no public `/registry/v1` read carries the decision — only the inactive market
+routes under `/registry/v1/admin/` answer it, as `isInactive` — and the
+market's collaterals are decided and valued as any market's
 ([Token Visibility](#token-visibility)).
 
 It is not the market's lifecycle status. A status is part of a registry
@@ -755,35 +859,32 @@ applying a list share the `policy` one, and the reads and the review count
 as reads. One market is marked with
 `PATCH …/networks/{chain_id}/markets/{comet}/inactive`, with exactly
 `{ "isInactive": true, "reason": "…" }`, and a list is exported, reviewed
-without writing anything, and applied in one transaction, with its rows under
-`inactiveMarkets`, each a market by its chain and its Comet, with its
-deployment key for the person editing it:
+without writing anything, and applied in one transaction, at most 500 rows at
+a time, with its rows under `inactiveMarkets`, each a market by its chain and
+its Comet, with its deployment key for the person editing it. The runbook
+sends each request behind the routing check:
 
 ```sh
-curl -s "$API/registry/v1/admin/inactive-markets" -H "Authorization: Bearer $TOKEN" > inactive-markets.json
-# edit inactive-markets.json: "isInactive": true on the markets to mark inactive, and "reason"
-curl -s -X POST "$API/registry/v1/admin/inactive-markets/review" -H "Authorization: Bearer $TOKEN" \
+# 1. export every market of the active version, with its inactive decision
+curl --disable .../registry/v1/admin/inactive-markets -H "Authorization: Bearer $TOKEN" > inactive-markets.json
+
+# 2. edit it: "isInactive": true on the markets to mark inactive, and
+#    "reason"; then see what it would change, which writes nothing
+curl --disable -X POST .../registry/v1/admin/inactive-markets/review -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data @inactive-markets.json > review.json
-jq 'if .error then .error else .summary end' review.json
-# apply the rows the review shows as changes
-jq 'if .error then error("the review failed: \(.error.message)")
-    elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
-    elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
-    else {reason: null, inactiveMarkets: [.inactiveMarkets[] | select(.action == "change") | {chainId, cometAddress, deploymentKey, isInactive: .requested, reason}]}
-    end' review.json > reviewed.json \
-  && curl -s -X POST "$API/registry/v1/admin/inactive-markets/apply" -H "Authorization: Bearer $TOKEN" \
-    -H 'Content-Type: application/json' --data @reviewed.json \
-  | jq 'if .error then .error else .summary end'
+
+# 3. apply the rows the review shows as changes, which the runbook's jq
+#    writes from review.json to reviewed.json
+curl --disable -X POST .../registry/v1/admin/inactive-markets/apply -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @reviewed.json
 ```
 
-A row of the list names no token, so the filter keeps only the members a row
-of this list has: one adapted from the filters of the collateral lists would
-write `tokenAddress` and `symbol` as `null`, and the list refuses them. The
-runbook has the steps
+The runbook has the steps
 ([Marking a market inactive](./REGISTRY_RUNBOOK.md#marking-a-market-inactive)).
-Every command records the inactive markets in force in `kv_registry` once it
+Every change records the inactive markets in force in `kv_registry` once it
 has committed, and `/summary` answers with that record while D1 cannot be
-reached ([What a request reads](#what-a-request-reads)).
+reached, beside the version it last named
+([What a request reads](#what-a-request-reads)).
 
 The frontend's list of chains is not seeded by a migration, for the reason
 the deprecated collaterals are not. It is checked in beside the registry
@@ -793,7 +894,7 @@ the ten markets of the six chains, Unichain, Polygon, Ronin, Mantle, Linea and
 Scroll, with every Comet address, in a list the review and apply routes take
 as it is. A first bring-up reviews it and applies it once its first version
 is on, right after the deprecated collaterals
-([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#8-mark-the-initial-inactive-markets)),
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#9-mark-the-initial-inactive-markets)),
 and the runbook says where each address comes from
 ([The initial list of inactive markets](./REGISTRY_RUNBOOK.md#the-initial-list-of-inactive-markets)).
 
@@ -893,8 +994,9 @@ Node-side tests build their worker environment with
 throw when used, so code that needs them must be tested through the
 harness, or be handed them: a database from
 [`activeRegistryDatabase`](./tests/util/registry-database.ts), and, for
-the administrative routes, the token and limiters of `adminTestEnv`,
-which let every request through.
+the administrative routes, `adminTestEnv`, whose token list takes
+`ADMIN_TOKEN`, and `APPROVER_TOKEN` for an approval by another name, and
+whose limiters let every request through.
 
 Every test that needs neither a node provider nor the R2 dumps runs with one
 command, which is what CI runs: the registry suites above, and the unit tests
@@ -909,6 +1011,7 @@ its file, and says why. A new test runs there, in whichever directory it
 lives, unless it is added to that list as one that needs either.
 
 ## How to Update E2E test dumps
+
 The E2E tests have been configured with dumps in order to significantly cut down on requests to
 node providers. There are two types of dump files which are used in tests
 
@@ -982,8 +1085,6 @@ secret_access_key = 🤐
 
 endpoint = https://<r2-id>.r2.cloudflarestorage.com
 ```
-
-
 
 After setting that up, you can now run the sync script. This will update the files in the r2 bucket.
 
@@ -1070,6 +1171,11 @@ time skew, which can present as user-facing bugs in some circumstances.
 You should add test-cases to `./tests/lib/timestamp-estimate.test.ts` for
 your new network to ensure that estimations don't error too widely.
 
+The historical market summary does not rely on them: it finds the first
+block of each UTC day from the blocks' own timestamps
+(`lib/computations/market/day-opening-block.ts`), and takes the estimate only
+as its first guess.
+
 The accuracy of `Eth.estimateBlockTimestampRelative(..)` should not error
 more than 1hr (3,600s) for a new network when performing estimates
 relative to the 'latest' block
@@ -1085,8 +1191,9 @@ well-known contracts on that network are described.
 Markets do not belong there any more. Comet deployments, their base,
 collateral and reward tokens, and their price feeds come from the Comet
 registry: add the network to the allowlist in
-`src/registry/source/roots.ts`, import it, review its overlay, and activate
-the version. Nothing about a new market requires a Worker release.
+`src/registry/source/roots.ts`, import it, review its overlay, validate the
+version, have it approved, and activate it. Nothing about a new market
+requires a Worker release.
 
 What a new network still needs here is everything the registry does not
 describe: the governance contracts, a `BridgeReceiver` corollary where
@@ -1138,6 +1245,7 @@ In `src/governance-handlers/proposals.ts`, there is a function called
 to support the new network.
 
 # Request Routing
+
 The server accepts requests at the Cloudflare worker
 [entrypoint](./entrypoint.ts), which decides by the path, and nowhere else,
 which of two routers answers a request:
@@ -1171,13 +1279,13 @@ In this case, the symbols are the names of computations. This is like
 dependency injection: rather than invoking a function like:
 
 ```ts
-utilization({ blockNumber: 123 })
+utilization({ blockNumber: 123 });
 ```
 
 You can reference the utilization at block 123 symbolically:
 
 ```ts
-pull({ utilization: { blockNumber: 123 } })
+pull({ utilization: { blockNumber: 123 } });
 ```
 
 A 'pull' is a special type of expression that symbolizes looking up the
@@ -1187,6 +1295,7 @@ looks up the utilization at block 123.
 
 Since we aren't invoking the utilization function directly, the evaluator
 gets to decide:
+
 - _how_ to pull the utilization at block 123, and
 - _when_ to pull the utilization at block 123.
 
@@ -1210,10 +1319,7 @@ A `pipe` looks up some symbols by name in a given context and computes
 something out of the results. So, for example:
 
 ```ts
-pipe([
-  { ethGetBlock: { blockReference: 'latest' } },
-  ({ ethGetBlock: block }) => block.timestamp
-])
+pipe([{ ethGetBlock: { blockReference: "latest" } }, ({ ethGetBlock: block }) => block.timestamp]);
 ```
 
 The above `pipe` gets the `'latest'` block and extracts its timestamp.
@@ -1231,19 +1337,17 @@ A `join`, on the other hand, is recursive: it reduces an array of other
 redexes and computes something out of the results. So, for example:
 
 ```ts
-const blockTimestamp = (blockReference: Eth.BlockReference) => pipe([
-    { ethGetBlock: { blockReference } },
-    ({ ethGetBlock: block }) => block.timestamp
-])
+const blockTimestamp = (blockReference: Eth.BlockReference) =>
+  pipe([{ ethGetBlock: { blockReference } }, ({ ethGetBlock: block }) => block.timestamp]);
 
 join([
   [
     blockTimestamp({ blockReference: 10000 }),
     blockTimestamp({ blockReference: 20000 }),
-    blockTimestamp({ blockReference: 30000 }),
+    blockTimestamp({ blockReference: 30000 })
   ],
-  ([ t1, t2, t3 ]) => ((t2 - t1) + (t3 - t2)) / 20000,
-])
+  ([t1, t2, t3]) => (t2 - t1 + (t3 - t2)) / 20000
+]);
 ```
 
 The above `join` computes the average time between blocks for blocks
@@ -1258,7 +1362,7 @@ in a series of `pipe`s.
 In addition to `pull`, there are many other shorthand redexes for common
 types of `pipe` and `join`. Notably:
 
-- `pull`  is a `pipe` that returns the result of the lookup unchanged
+- `pull` is a `pipe` that returns the result of the lookup unchanged
 - `split` is a `join` that returns the results of its redexes unchanged
 - `value` is a `pipe` with an empty lookup that just returns a value
 - `pull1` is a `pull` that looks up only one symbol and unwraps it
@@ -1267,25 +1371,19 @@ types of `pipe` and `join`. Notably:
 An example for each expression:
 
 ```ts
-pull({ ethGetBlock: { blockReference: 'latest' } })
+pull({ ethGetBlock: { blockReference: "latest" } });
 // reduces to `{ ethGetBlock: <latest block> }`
 
-pull1({ ethGetBlock: { blockReference: 'latest' } })
+pull1({ ethGetBlock: { blockReference: "latest" } });
 // reduces to <latest block> (unwrapped from `{ ethGetBlock: ... }`)
 
-pipe1([
-  { ethGetBlock: { blockReference: 'latest' } },
-  latestBlock => latestBlock.timestamp
-])
+pipe1([{ ethGetBlock: { blockReference: "latest" } }, (latestBlock) => latestBlock.timestamp]);
 // note that with pipe1, you don't need to unwrap the result of the lookup
 
-split([
-  pull1({ ethGetBlock: { blockReference: 0 } }),
-  pull1({ ethGetBlock: { blockReference: 'latest' } }),
-])
+split([pull1({ ethGetBlock: { blockReference: 0 } }), pull1({ ethGetBlock: { blockReference: "latest" } })]);
 // reduces to [ <block 0>, <latest block> ]
 
-value(5)
+value(5);
 // reduces to 5
 // equivalent to pipe([ {}, ({}) => 5 ])
 ```
@@ -1297,10 +1395,7 @@ are in "scope". So the general type looks less like (pseudocode):
 ```ts
 // pipe-type: [ Lookup, (results: any) => Return | Redex<Return> ]
 // join-type: [ Redex<Return>[], (results: any[]) => Return | Redex<Return> ]
-type Redex<Return> = [
-  (Lookup | Redex<Return>[]),
-  (results: any) => (Return | Redex<Return>)
-]
+type Redex<Return> = [Lookup | Redex<Return>[], (results: any) => Return | Redex<Return>];
 ```
 
 and more like (pseudocode):
@@ -1308,10 +1403,7 @@ and more like (pseudocode):
 ```ts
 // pipe-type: [ Lookup<Scope>, (results: any) => Return | Redex<Scope, Return> ]
 // join-type: [ Redex<Scope, Return>[], (results: any[]) => Return | Redex<Scope, Return> ]
-type Redex<Scope, Return> = [
-  (Lookup<Scope> | Redex<Scope, Return>[]),
-  (results: any) => (Return | Redex<Scope, Return>)
-]
+type Redex<Scope, Return> = [Lookup<Scope> | Redex<Scope, Return>[], (results: any) => Return | Redex<Scope, Return>];
 ```
 
 The `Scope` type is a union of the `Compute.Spec`s upon which the
@@ -1320,10 +1412,10 @@ following:
 
 ```ts
 type SpecLike = {
-  name: string,                // e.g. 'utilization'
-  depends: Spec[],             // e.g. [ EthCall ]
-  expects: Key.ProducesKey,    // string|number|boolean|Array<...>|...
-  returns: Json.Representable, // Json values and implementors of toJSON()
+  name: string; // e.g. 'utilization'
+  depends: Spec[]; // e.g. [ EthCall ]
+  expects: Key.ProducesKey; // string|number|boolean|Array<...>|...
+  returns: Json.Representable; // Json values and implementors of toJSON()
 };
 ```
 
@@ -1333,11 +1425,11 @@ utilization computation might look like:
 
 ```ts
 type Utilization = {
-  name: 'utilization';
-  depends: [ EthCall ];
+  name: "utilization";
+  depends: [EthCall];
   returns: BigNumber;
   expects: {
-    network: ('ethereum-mainnet' | 'ethereum-goerli');
+    network: "ethereum-mainnet" | "ethereum-goerli";
     blockNumber: number;
     contract: {
       address: `0x${string}`;
@@ -1404,7 +1496,7 @@ This way it's not necessary to write code by constantly passing in the
 same generics. So you should never need to write:
 
 ```ts
-pull<EthGetBlock>({ ethGetBlock: { blockReference: 'latest' } });
+pull<EthGetBlock>({ ethGetBlock: { blockReference: "latest" } });
 ```
 
 which would indeed be pretty tedious.
@@ -1416,9 +1508,9 @@ implement computation `Spec`s:
 // Compute.Spec is a constructor for SpecLike types
 // NOTE that we do not provide a `depends`, it defaults to empty: []
 type A = Compute.Spec<{
-  name: 'a',
-  expects: number,
-  returns: string,
+  name: "a";
+  expects: number;
+  returns: string;
 }>;
 
 const a = Compute.Functor<A>().implement({
@@ -1427,7 +1519,7 @@ const a = Compute.Functor<A>().implement({
   // ... and the return type must be `A['returns']` or `string`.
   compute(num) {
     return num.toString();
-  },
+  }
 });
 ```
 
@@ -1437,21 +1529,21 @@ require methods other than `compute`. The `AbiFunction` computation
 we can look at `./lib/computations/comet/get-price.ts`:
 
 ```ts
-import { BigFixnum }    from '../../bigfixnum.js';
-import * as Eth         from '../../eth-constants.js';
-import * as AbiFunction from '../abi-function.js';
+import { BigFixnum } from "../../bigfixnum.js";
+import * as Eth from "../../eth-constants.js";
+import * as AbiFunction from "../abi-function.js";
 
 type GetPrice = AbiFunction.Spec<{
-  name: 'getPrice',
-  expects: { priceFeed: Eth.Address },
-  returns: BigFixnum,
+  name: "getPrice";
+  expects: { priceFeed: Eth.Address };
+  returns: BigFixnum;
 }>;
 
 const { implement } = AbiFunction.Functor<GetPrice>();
 const getPrice = implement({
   signature: `function getPrice(address) view returns (uint256)`,
-  parameters: ({ priceFeed }) => [ priceFeed ],
-  parser: ([ u256 ]) => BigFixnum.from({ decimals: 8, value: u256 }),
+  parameters: ({ priceFeed }) => [priceFeed],
+  parser: ([u256]) => BigFixnum.from({ decimals: 8, value: u256 })
 });
 
 export { GetPrice, getPrice };

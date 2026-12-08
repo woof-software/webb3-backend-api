@@ -152,7 +152,7 @@ t.test('a read takes the inactive markets from the database, and from the record
   t.ok(fallback.decisions.has(usdt), 'which marks the market on its own chain');
   t.notOk(fallback.decisions.has({ ...usdt, chainId: 8453 }), 'and not the same Comet on another');
   await markedDecisions(INACTIVE_RECORD, depsOf(unreachable, kv, warnings));
-  t.same(warnings, [ 'inactive market decisions unreadable; answering with the ones last recorded' ],
+  t.same(warnings, [ 'inactive market decisions unreadable' ],
     'which the log says once a minute, not once a request');
 
   await t.rejects(markedDecisions(INACTIVE_RECORD, depsOf(unreachable, MemoryKv({}))), unavailable,
@@ -199,16 +199,16 @@ t.test('the inactive markets and the decisions about collaterals are recorded ap
 
   const collaterals = [ await kv.get(DEPRECATED_KEY), await kv.get(HIDDEN_KEY) ];
   await decide(registry.db, USDT, true);
-  await recordDecisions(INACTIVE_RECORD, deps);
+  await recordDecisions(INACTIVE_RECORD, deps, true);
   t.same(await recorded(kv), [ { chainId: 1, cometAddress: USDT } ], 'a market command records the inactive markets');
   t.same([ await kv.get(DEPRECATED_KEY), await kv.get(HIDDEN_KEY) ], collaterals,
     'and leaves the records of the decisions about collaterals byte for byte as they were');
 
   const markets = await kv.get(INACTIVE_KEY);
   await decideCollateral(DEPRECATED_READS, 'usdc', 'weETH', true);
-  await recordDecisions(DEPRECATED_RECORD, deps);
+  await recordDecisions(DEPRECATED_RECORD, deps, true);
   await decideCollateral(HIDDEN_READS, 'wbtc', 'LBTC', true);
-  await recordDecisions(HIDDEN_RECORD, deps);
+  await recordDecisions(HIDDEN_RECORD, deps, true);
   t.same((await markedDecisions(DEPRECATED_RECORD, deps)).decisions.subjects, [ collateral('usdc', 'weETH') ], 'while the collateral commands record their own');
   t.equal(await kv.get(INACTIVE_KEY), markets, 'and leave the record of the inactive markets byte for byte as it was');
   t.same((await markedDecisions(INACTIVE_RECORD, deps)).decisions.subjects, [ { chainId: 1, cometAddress: USDT } ], 'whose decisions are their own');
@@ -218,10 +218,10 @@ t.test('the inactive markets and the decisions about collaterals are recorded ap
  * The bytes each record is written as, for the decisions a database gives,
  * in the order it gives them, at a fixed time: a record outlives the release
  * that wrote it, and the one after reads it. The deprecated and the hidden
- * records are held to the strings the release before this one (2164ffd)
- * writes for the same decisions, so that taking a market kind into the
- * record machinery changed none of their bytes; the record of the inactive
- * markets is {at, markets}, each market by its chain and its Comet.
+ * records are held to the strings they have always been written as, for the
+ * same decisions, so that taking a market kind into the record machinery
+ * changed none of their bytes; the record of the inactive markets is
+ * {at, markets}, each market by its chain and its Comet.
  */
 t.test('each kind writes its record in the bytes it always has, the inactive markets theirs', async t => {
   const comet = '0x3afdc9bca9213a35503b077a6072f3d0d5ab0840';
@@ -240,14 +240,14 @@ t.test('each kind writes its record in the bytes it always has, the inactive mar
   const kv = MemoryKv({});
   const deps = { db, kv, ttlSeconds: 300, staleSeconds: 3600, debug: quietLog, now: () => new Date('2026-10-27T09:00:00.000Z') };
 
-  await recordDecisions(DEPRECATED_RECORD, deps);
-  await recordDecisions(HIDDEN_RECORD, deps);
-  await recordDecisions(INACTIVE_RECORD, deps);
+  await recordDecisions(DEPRECATED_RECORD, deps, true);
+  await recordDecisions(HIDDEN_RECORD, deps, true);
+  await recordDecisions(INACTIVE_RECORD, deps, true);
   t.equal(await kv.get(DEPRECATED_KEY),
     '{"at":"2026-10-27T09:00:00.000Z","collaterals":[{"chainId":1,"cometAddress":"0x3afdc9bca9213a35503b077a6072f3d0d5ab0840","tokenAddress":"0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa"},{"chainId":1,"cometAddress":"0x3afdc9bca9213a35503b077a6072f3d0d5ab0840","tokenAddress":"0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee"}]}',
-    'the deprecated collaterals, as 2164ffd writes them');
+    'the deprecated collaterals');
   t.equal(await kv.get(HIDDEN_KEY), '{"at":"2026-10-27T09:00:00.000Z","collaterals":[]}',
-    'the hidden ones, none, as 2164ffd writes them');
+    'the hidden ones, none');
   t.equal(await kv.get(INACTIVE_KEY),
     '{"at":"2026-10-27T09:00:00.000Z","markets":[{"chainId":534352,"cometAddress":"0xb2f97c1bd3bf02f5e74d13f02e3e26f93d77ce44"},{"chainId":137,"cometAddress":"0xf25212e676d1f7f89cd72ffee66158f541246445"}]}',
     'and the inactive markets, each by its chain and its Comet');

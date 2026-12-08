@@ -1,5 +1,5 @@
 {
-  "reason": "Inactive market the app listed apart by its own list of chains (INACTIVE_CHAIN_IDS) until the registry served it (Linear COM-19)",
+  "reason": "Inactive market the app listed apart by its own list of chains until the registry served it",
   "inactiveMarkets": [
     {
       "chainId": 130,

@@ -14,9 +14,8 @@ type MarketMinutelySummary = Compute.Spec<{
 
 const { implement, pull1 } = Compute.Functor<MarketMinutelySummary>({});
 const marketMinutelySummary = implement({
-  // 11: the latest summary, where a remap fell back, leaving its collateral's value unknown and naming the remap.
-  // 7 to 10 are taken in the KV two deployments of develop can share: 7 to 9 by values of other shapes, 10 by values of the rule 11 changes.
-  version: 11,
+  // 13: the latest summary of version 9 (market-latest-summary.ts), with what discovery reads of the market
+  version: 13,
   index: Index.MinutelyBlockIndex,
   key(name, {block, ...context}) {
     const { block: projected } = Fallible.must(this.index.project({ block, ...context }));

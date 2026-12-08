@@ -54,7 +54,7 @@ t.test('the hidden and the deprecated decisions are recorded apart', async t => 
   const mEth = collateral('usdt', 'mETH');
   await decide(HIDDEN_READS, 'usdt', 'mETH', true);
   await decide(DEPRECATED_READS, 'usdc', 'weETH', true);
-  await recordDecisions(HIDDEN_RECORD, deps);
+  await recordDecisions(HIDDEN_RECORD, deps, true);
   t.same([ await recorded(kv, HIDDEN_KEY), await recorded(kv, DEPRECATED_KEY) ], [ [ mEth ], [] ],
     'a hidden command records the hidden decisions alone');
   t.same((await markedDecisions(DEPRECATED_RECORD, deps)).decisions.subjects, [ collateral('usdc', 'weETH') ],

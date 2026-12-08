@@ -12,8 +12,8 @@ import { consoleLines } from '../../util/console.js';
 import { executionContext, settledWithin } from '../../util/execution-context.js';
 import { MemoryKv, refusingKv } from '../../util/kv.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
-import { seedCandidate } from '../../util/registry-fixture.js';
-import { ADMIN_TOKEN, adminTestEnv } from '../../util/test-env.js';
+import { seedCandidate, snapshotChecksumOf } from '../../util/registry-fixture.js';
+import { ADMIN_TOKEN, APPROVER_TOKEN, adminTestEnv } from '../../util/test-env.js';
 
 import '../../../shim/node-self.js';
 
@@ -38,10 +38,16 @@ async function get(env: Env, path: string, headers: Record<string, string> = {})
   return C3Api.fetch(new Request(`https://api.test.local${path}`, { headers }), env);
 }
 
-async function post(env: Env, path: string, body: unknown, method: 'POST' | 'PATCH' = 'POST'): Promise<Response> {
+async function post(
+  env: Env,
+  path: string,
+  body: unknown,
+  method: 'POST' | 'PATCH' = 'POST',
+  token: string = ADMIN_TOKEN,
+): Promise<Response> {
   return C3Api.fetch(new Request(`https://api.test.local${path}`, {
     method,
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' },
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
     body:    JSON.stringify(body),
   }), env);
 }
@@ -87,6 +93,11 @@ t.test('a validation, an activation and a rollback answer as committed, though n
   t.match(await validated.json(), { version: { id: next, status: 'validated' } }, 'with the version it validated');
   t.ok(logs.includes('warn: registry snapshot not warmed'), 'its warm-up, which could not list the namespace, a warning');
 
+  const approved = await post(env, `/registry/v1/admin/versions/${next}/approve`, {
+    reason: 'the namespace does not answer', expectedActiveVersionId: registry.versionId,
+    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
+  }, 'POST', APPROVER_TOKEN);
+  t.equal(approved.status, 200, 'an approval answers 200');
   const activated = await post(env, `/registry/v1/admin/versions/${next}/activate`, {
     reason: 'the namespace does not answer', expectedActiveVersionId: registry.versionId,
   });
@@ -105,7 +116,7 @@ t.test('a validation, an activation and a rollback answer as committed, though n
 });
 
 /*
- * A decision about a collateral records the decisions of its kind for an
+ * A change of a collateral's flag records the decisions of its kind for an
  * outage once it has committed (decision-records.ts), each kind under
  * its own key. A record the namespace does not take must not fail the
  * command either: the next read that finds the record behind writes it.
@@ -274,8 +285,8 @@ t.test('a namespace slow to take a write holds no answer: the records an outage 
   const market   = await request(`/market/${MAINNET}/${UNKNOWN}/summary`);
   t.ok(await settledWithin(Promise.all([ active.answer, networks.answer, market.answer ]), 5000),
     'the registry routes and a market route answer while those writes are held');
-  t.same([ active.handed.length, networks.handed.length, market.handed.length ], [ 3, 1, 1 ],
-    'each having handed its writes to waitUntil: the pointer record, and on /active the checks of either kind of decision');
+  t.same([ active.handed, networks.handed, market.handed ].map(handed => handed.map(entry => entry.settled)), [ [ false, false, false ], [ false ], [ false ] ],
+    'each having handed its writes to waitUntil, where they are held: the pointer record, and on /active the record of either kind of decision');
   t.same([ await store.get(POINTER_KEY), await store.get(DEPRECATED_KEY), await store.get(HIDDEN_KEY) ], [ null, null, null ],
     'none of which has landed');
 

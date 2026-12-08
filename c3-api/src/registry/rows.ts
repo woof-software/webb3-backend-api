@@ -150,6 +150,19 @@ type RegistryOverlayEventRow = {
   created_at:          string,
 };
 
+type RegistryApprovalRow = {
+  id:                  string,
+  registry_version_id: string,
+  snapshot_checksum:   string,
+  active_version_id:   string | null,
+  actor:               string,
+  reason:              string,
+  created_at:          string,
+  expires_at:          string,
+  // the rowid of the newest registry_activations row written before the approval, 0 for none
+  moves_seen:          number,
+};
+
 type SyncRunRow = {
   id:                  string,
   source_commit_sha:   string,
@@ -298,6 +311,7 @@ export type {
   MarketContractRow,
   MarketRow,
   NetworkPriceExceptionRow,
+  RegistryApprovalRow,
   RegistryNetworkRow,
   RegistryOverlayEventRow,
   RegistryTables,

@@ -27,7 +27,7 @@ import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, INACTIVE_MARKETS, TOKEN_POL
  * condition a write is made on, what it expects of every row once it is
  * done, the order a history is read in. However the statements come to be
  * built, or shared between kinds, each keeps every byte, and a call sends
- * them in the order it always has: the texts here are those 4b25cac
+ * them in the order it always has: the texts here are those each kind
  * prepares, and one that differs fails with the difference.
  *
  * Each call is made as a request makes it, against a real D1 in Node, so a
@@ -73,7 +73,8 @@ const TOKEN_POLICY_STATEMENTS: Record<string, string> = {
     id, chain_id, token_address, previous_is_strategic, is_strategic, actor, reason, created_at
   )
   SELECT json_extract(row.value, '$.i'), json_extract(row.value, '$.c'), json_extract(row.value, '$.t'),
-         policy.is_strategic, json_extract(row.value, '$.s'), ?2, json_extract(row.value, '$.r'), ?3
+         policy.is_strategic, json_extract(row.value, '$.s'), ?2,
+         CASE json_type(row.value, '$.r') WHEN 'true' THEN ?4 ELSE json_extract(row.value, '$.r') END, ?3
   FROM json_each(?1) AS row
   LEFT JOIN token_policies AS policy
     ON policy.chain_id = json_extract(row.value, '$.c')
@@ -189,7 +190,7 @@ const DEPRECATED_COLLATERAL_STATEMENTS: Record<string, string> = {
   )
   SELECT json_extract(row.value, '$.i'), json_extract(row.value, '$.c'), json_extract(row.value, '$.m'),
          json_extract(row.value, '$.t'), decision.is_deprecated, json_extract(row.value, '$.s'), ?2,
-         json_extract(row.value, '$.r'), ?3
+         CASE json_type(row.value, '$.r') WHEN 'true' THEN ?4 ELSE json_extract(row.value, '$.r') END, ?3
   FROM json_each(?1) AS row
   LEFT JOIN deprecated_collaterals AS decision
     ON decision.chain_id = json_extract(row.value, '$.c')
@@ -303,7 +304,7 @@ const HIDDEN_COLLATERAL_STATEMENTS: Record<string, string> = {
   )
   SELECT json_extract(row.value, '$.i'), json_extract(row.value, '$.c'), json_extract(row.value, '$.m'),
          json_extract(row.value, '$.t'), decision.is_hidden, json_extract(row.value, '$.s'), ?2,
-         json_extract(row.value, '$.r'), ?3
+         CASE json_type(row.value, '$.r') WHEN 'true' THEN ?4 ELSE json_extract(row.value, '$.r') END, ?3
   FROM json_each(?1) AS row
   LEFT JOIN hidden_collaterals AS decision
     ON decision.chain_id = json_extract(row.value, '$.c')
@@ -405,7 +406,8 @@ const INACTIVE_MARKET_STATEMENTS: Record<string, string> = {
     id, chain_id, comet_address, previous_is_inactive, is_inactive, actor, reason, created_at
   )
   SELECT json_extract(row.value, '$.i'), json_extract(row.value, '$.c'), json_extract(row.value, '$.m'),
-         decision.is_inactive, json_extract(row.value, '$.s'), ?2, json_extract(row.value, '$.r'), ?3
+         decision.is_inactive, json_extract(row.value, '$.s'), ?2,
+         CASE json_type(row.value, '$.r') WHEN 'true' THEN ?4 ELSE json_extract(row.value, '$.r') END, ?3
   FROM json_each(?1) AS row
   LEFT JOIN inactive_markets AS decision
     ON decision.chain_id = json_extract(row.value, '$.c')
@@ -524,7 +526,7 @@ const KINDS: Array<[ kind: DecisionKindUnderTest, statements: Record<string, str
 ];
 
 for (const [ kind, statements, reads ] of KINDS) {
-  t.test(`the statements of ${kind.list.what} are the texts 4b25cac prepares, each call's in its order`, async t => {
+  t.test(`the statements of ${kind.list.what} keep their texts, each call's in its order`, async t => {
     const registry = await activeRegistryDatabase();
     t.teardown(() => registry.dispose());
     const { db, prepared } = recording(registry.db);

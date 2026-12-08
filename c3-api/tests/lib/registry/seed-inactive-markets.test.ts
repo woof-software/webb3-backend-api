@@ -6,11 +6,11 @@ import { readSeed, readSeedComets, readSeedInactive, readSeedInactiveText } from
 
 /*
  * The first list of inactive markets is the body of
- * `POST …/inactive-markets/review` and `/apply` that step 8 of the runbook's
+ * `POST …/inactive-markets/review` and `/apply` that step 9 of the runbook's
  * first bring-up sends once the seed's version is on, and review holds every
  * row against that version. What holds without one is held here: the file's
  * form, and each row against what the repository knows — the chains the app
- * listed apart by its own list (INACTIVE_CHAIN_IDS), every market the seed
+ * listed apart by its own list, every market the seed
  * holds on them, and the Comet the seed names for each. Whether a version
  * holds a market, the fixture answers for the one of them it holds,
  * Scroll's (tests/e2e/registry/inactive-markets.test.ts), and only a version
@@ -21,7 +21,7 @@ const list   = readSeedInactive();
 const comets = readSeedComets();
 const seed   = readSeed();
 
-const REASON = 'Inactive market the app listed apart by its own list of chains (INACTIVE_CHAIN_IDS) until the registry served it (Linear COM-19)';
+const REASON = 'Inactive market the app listed apart by its own list of chains until the registry served it';
 
 // the chains of the app's list: Scroll, Linea, Ronin, Polygon, Unichain and Mantle
 const CHAINS = [ 534352, 59144, 2020, 137, 130, 5000 ];

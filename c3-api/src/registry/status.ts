@@ -6,8 +6,10 @@ import { cacheStatus } from './cache.js';
 import type { CacheDeps } from './cache.js';
 import { nowOf } from './clock.js';
 import { registryConfig } from './config.js';
+import type { RegistryConfig } from './config.js';
 import { readChainCheck } from './drift.js';
 import type { ChainCheck, ChainDrift, UnreadNetwork } from './drift.js';
+import { approvalUsable } from './repository.js';
 import type { SyncOutcome, SyncRunRow, SyncRunStatus } from './rows.js';
 import { ALL_ROOTS_CHECK } from './validation.js';
 
@@ -27,6 +29,7 @@ type Alert =
   | 'no-active-version'
   | 'candidate-awaiting-review'
   | 'candidate-awaiting-activation'
+  | 'candidate-awaiting-approval'
   | 'candidate-drops-markets'
   | 'commit-rejected'
   | 'chain-drift'
@@ -49,6 +52,8 @@ type RegistryStatus = {
     checksum:    string,
     activatedAt: string | null,
     activatedBy: string | null,
+    // who approved the move that switched it on: null for a rollback, and for a move made before approvals existed
+    approvedBy:  string | null,
     ageSeconds:  number | null,
   } | null,
   cache: {
@@ -98,6 +103,8 @@ type RegistryStatus = {
       validatedAt: string | null,
       // the markets of the active version whose Comet it does not serve, by their keys there
       unserved:    string[],
+      // the newest approval an activation by another name could use now, or null for none
+      approval:    { id: string, actor: string, expiresAt: string } | null,
     }>,
     invalid: number,
   },
@@ -115,6 +122,14 @@ type RegistryStatus = {
     drifts:     ChainDrift[],
     unreadable: UnreadNetwork[],
   } | null,
+  /*
+   * Whether a version switched on or approved is announced (notifications.ts):
+   * whether a webhook is set, never where. A message given up is the log's to
+   * say, as `registry notification failed`.
+   */
+  notifications: {
+    webhook: RegistryConfig['webhook'],
+  },
   alerts: Alert[],
 };
 
@@ -128,7 +143,10 @@ type ActiveRow = {
   checksum:    string,
   activated_at: string | null,
   actor:        string | null,
+  approver:     string | null,
 };
+
+type ApprovalRow = { version_id: string, id: string, actor: string, expires_at: string };
 
 type RunRow = Pick<SyncRunRow,
   | 'id' | 'registry_version_id' | 'status' | 'outcome' | 'started_at' | 'completed_at'
@@ -147,18 +165,31 @@ const MAX_CANDIDATES = 20;
  * itself, and the result waits for somebody to switch it on. Only what is
  * newer than every version ever switched on is news: a version rolled back
  * from, or one skipped for a newer one, is not raised again when a rollback
- * goes further back. These are the newest of them, as many as are listed.
+ * goes further back. "Newer" is the order the version listing uses, by
+ * creation, then attempt, then id, so a later attempt created at the same
+ * instant as the one on is newer too. The newest version ever switched on,
+ * always a validated one, is read once, by a subquery that names nothing of
+ * the version it is compared with, so each statement that uses it reads the
+ * validated versions once, however long their history is; before any
+ * activation every validated version is news. These are the newest of them,
+ * as many as are listed.
  */
 const AWAITING_ACTIVATION = `
   SELECT version.id
   FROM registry_versions AS version
   WHERE version.status = 'validated'
-    AND version.created_at > COALESCE((
-      SELECT MAX(activated.created_at)
-      FROM registry_versions AS activated
-      WHERE EXISTS (SELECT 1 FROM registry_activations WHERE registry_version_id = activated.id)
-    ), '')
-  ORDER BY version.created_at DESC LIMIT ?1`;
+    AND (
+      NOT EXISTS (SELECT 1 FROM registry_activations)
+      OR (version.created_at, version.attempt, version.id) > (
+        SELECT activated.created_at, activated.attempt, activated.id
+        FROM registry_versions AS activated
+        WHERE activated.status = 'validated'
+          AND EXISTS (SELECT 1 FROM registry_activations WHERE registry_version_id = activated.id)
+        ORDER BY activated.created_at DESC, activated.attempt DESC, activated.id DESC
+        LIMIT 1
+      )
+    )
+  ORDER BY version.created_at DESC, version.attempt DESC, version.id DESC LIMIT ?1`;
 
 function countsBy(rows: CountRow[] | undefined, field: 'markets' | 'networks'): Map<string, number> {
   return new Map((rows ?? []).map(row => [ row.version_id, row[field] ?? 0 ]));
@@ -303,19 +334,20 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   const db  = deps.db;
 
   const [
-    state, active, run, candidates, unreviewedMarkets, unreviewedNetworks, lastItem, invalid, validated, unserved, rejected,
+    state, active, run, candidates, unreviewedMarkets, unreviewedNetworks, lastItem, invalid, validated, unserved, approvals, rejected,
   ] = await db.batch([
     db.prepare(`SELECT active_version_id, last_upstream_checked_at FROM registry_state WHERE singleton_id = 1`),
+    // the version on, and the move that switched it on: the last one written onto it, whatever instants Workers gave the moves
     db.prepare(
       `SELECT version.id AS id, version.snapshot_checksum AS checksum,
-              activation.created_at AS activated_at, activation.actor AS actor
+              activation.created_at AS activated_at, activation.actor AS actor, approval.actor AS approver
        FROM registry_state AS state
        JOIN registry_versions AS version ON version.id = state.active_version_id
        LEFT JOIN registry_activations AS activation
-         ON activation.registry_version_id = version.id
-        AND activation.created_at = (
-          SELECT MAX(created_at) FROM registry_activations WHERE registry_version_id = version.id
-        )
+         ON activation.rowid = (
+           SELECT max(rowid) FROM registry_activations WHERE registry_version_id = version.id
+         )
+       LEFT JOIN registry_approvals AS approval ON approval.id = activation.approval_id
        WHERE state.singleton_id = 1`
     ),
     db.prepare(
@@ -375,7 +407,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
       `SELECT version.id, version.attempt, version.created_at, version.validated_at
        FROM registry_versions AS version
        WHERE version.id IN (${AWAITING_ACTIVATION})
-       ORDER BY version.created_at DESC`
+       ORDER BY version.created_at DESC, version.attempt DESC, version.id DESC`
     ).bind(MAX_CANDIDATES),
     /*
      * What each of them would stop serving, switched on: every market the
@@ -403,6 +435,15 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
          )
        ORDER BY network.chain_id, market.deployment_key`
     ).bind(MAX_CANDIDATES),
+    // the approvals of each that an activation could use now, newest first, by the rule an activation is held to
+    db.prepare(
+      `SELECT approval.registry_version_id AS version_id, approval.id, approval.actor, approval.expires_at
+       FROM registry_approvals AS approval
+       JOIN registry_state AS state ON state.singleton_id = 1
+       WHERE approval.registry_version_id IN (${AWAITING_ACTIVATION})
+         AND ${approvalUsable('approval', 'state.active_version_id', '?2')}
+       ORDER BY approval.created_at DESC, approval.rowid DESC`
+    ).bind(MAX_CANDIDATES, now.toISOString()),
     /*
      * A commit discovery has stopped importing: the newest version there is
      * ended invalid although its import brought in every root. Another
@@ -413,7 +454,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
     db.prepare(
       `SELECT version.id, version.source_commit_sha, version.attempt, version.created_at
        FROM registry_versions AS version
-       WHERE version.id = (SELECT id FROM registry_versions ORDER BY created_at DESC, attempt DESC LIMIT 1)
+       WHERE version.id = (SELECT id FROM registry_versions ORDER BY created_at DESC, attempt DESC, id DESC LIMIT 1)
          AND version.status = 'invalid'
          AND NOT EXISTS (
            SELECT 1 FROM validation_results AS result
@@ -434,6 +475,13 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   for (const row of (unserved.results ?? []) as Array<{ version_id: string, chain_id: number, deployment_key: string }>) {
     dropped.set(row.version_id, [ ...(dropped.get(row.version_id) ?? []), marketKey(row.chain_id, row.deployment_key) ]);
   }
+  const approved     = new Map<string, { id: string, actor: string, expiresAt: string }>();
+  for (const row of (approvals.results ?? []) as ApprovalRow[]) {
+    // newest first, so the first of a version is the one an activation would use
+    if (!approved.has(row.version_id)) {
+      approved.set(row.version_id, { id: row.id, actor: row.actor, expiresAt: row.expires_at });
+    }
+  }
   const awaiting     = ((validated.results ?? []) as Array<{ id: string, attempt: number, created_at: string, validated_at: string | null }>)
     .map(version => ({
       versionId:   version.id,
@@ -441,6 +489,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
       createdAt:   version.created_at,
       validatedAt: version.validated_at,
       unserved:    dropped.get(version.id) ?? [],
+      approval:    approved.get(version.id) ?? null,
     }));
   const rejectedRow  = (rejected.results?.[0] ?? null) as { id: string, source_commit_sha: string, attempt: number, created_at: string } | null;
   const items        = (lastItem.results?.[0] ?? null) as { last_item_at: string | null, failed_attempts: number, stopped: number } | null;
@@ -497,6 +546,15 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   if (awaiting.length > 0) {
     alerts.push('candidate-awaiting-activation');
   }
+  if (awaiting.length > 0 && awaiting[0]!.approval === null) {
+    /*
+     * The newest version waiting has nobody's approval an activation could
+     * use: never approved, or its approval expired, used, or given against a
+     * version that is no longer on. An older one waiting is one a newer
+     * commit has passed, which nobody is asked to approve.
+     */
+    alerts.push('candidate-awaiting-approval');
+  }
   if (awaiting.some(version => version.unserved.length > 0)) {
     /*
      * Nothing holds such a version back: the scheduled import validates it
@@ -546,6 +604,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
       checksum:    activeRow.checksum,
       activatedAt: activeRow.activated_at,
       activatedBy: activeRow.actor,
+      approvedBy:  activeRow.approver,
       ageSeconds:  ageOf(activeRow.activated_at, now),
     },
     cache,
@@ -563,6 +622,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
     },
     candidates: { importing: unreviewed, validated: awaiting, invalid: invalidCount },
     chainCheck,
+    notifications: { webhook: config.webhook },
     alerts,
   };
 }

@@ -98,8 +98,15 @@ function collateralStatusOf({ asset, symbol, price }: Collateral): CollateralSta
 
 const { implement, pipe } = Compute.Functor<MarketSummary>({});
 const marketSummary = implement({
-  // 8: where the base feed the version names reverts, the base asset is priced through the one the Comet names
-  version: 8,
+  /*
+   * 12: the market's totals in USD as well, beside those in the unit its feeds
+   * answer in, and its collaterals as the registry version names them
+   * (collaterals.ts). 11: where the feed the version names for the base asset
+   * reverts, the base price is read through the feed the Comet names
+   * (base-price.ts), so a block summarized as `error` before is summarized
+   * again.
+   */
+  version: 12,
   /*
    * validate that the block requested does not predate the market
    * contract creation block.
@@ -132,8 +139,8 @@ const marketSummary = implement({
      */
     return pipe([
       {
-        borrowApr: { apiHost, nodeHost, nodeKey, blockNumber: block.number, contract, network },
-        supplyApr: { apiHost, nodeHost, nodeKey, blockNumber: block.number, contract, network },
+        borrowApr: { apiHost, nodeHost, nodeKey, block, contract, network },
+        supplyApr: { apiHost, nodeHost, nodeKey, block, contract, network },
         basePrice: { apiHost, nodeHost, nodeKey, blockNumber: block.number, contract, network },
         baseUsdPrice: { apiHost, nodeHost, nodeKey, blockNumber: block.number, contract, network },
         totalBorrow: { apiHost, nodeHost, nodeKey, blockNumber: block.number, contract, network },

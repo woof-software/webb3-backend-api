@@ -1,16 +1,14 @@
 import t from 'tap';
 
-import { createTestHarness } from 'wrangler';
-
-import type { Env } from '../../../entrypoint.js';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 import { marketKey } from '../../../lib/model/comet-registry.js';
 import type { MarketOverlay } from '../../../src/registry/overlay.js';
 import { readSnapshot, readUnreviewed } from '../../../src/registry/repository.js';
 
-import { applyMigrations } from '../../util/d1.js';
-import { loadRegistrySnapshotFixture, seedCandidate, sha256Hex } from '../../util/registry-fixture.js';
+import { loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf } from '../../util/registry-fixture.js';
+import { registryHarness } from '../../util/registry-harness.js';
 import { bodyFor, readSeed, readSeedComets, readSeedText } from '../../util/registry-seed.js';
+import { ADMIN_TOKEN, APPROVER_TOKEN } from '../../util/test-env.js';
 
 /*
  * An environment's first review as an operator sends it: the seed file, to
@@ -20,28 +18,19 @@ import { bodyFor, readSeed, readSeedComets, readSeedText } from '../../util/regi
  * names, so the PUT reads nothing from the chain: that is the preflight's to
  * check, against a real node (REGISTRY_RUNBOOK.md).
  */
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
-
-const server = createTestHarness({
-  workers: [ {
-    configPath: './wrangler.toml',
-    secrets:    { COMET_REGISTRY_ADMIN_TOKEN_HASH: sha256Hex(ADMIN_TOKEN) },
-  } ],
-});
-
-t.before(async () => {
-  await server.listen();
-});
-t.teardown(() => server.close());
+/*
+ * The worker lists the tokens of test-admin, which most requests send, and of
+ * test-approver, an admin of another name: the second person a version is
+ * switched on by.
+ */
+const { server, freshDatabase } = await registryHarness({ admin: true });
 
 // a deployment the source has and the seed does not describe
 const UNDESCRIBED = '0x5555555555555555555555555555555555555555';
 
 // a candidate as the first import of an environment leaves it: every market written, none reviewed
 async function unreviewedCandidate(): Promise<{ db: D1Database, versionId: string, snapshot: RegistrySnapshotV1 }> {
-  await server.reset();
-  const { APP_DB: db } = await server.getWorker<Env>().getEnv();
-  await applyMigrations(db);
+  const db = await freshDatabase();
 
   const snapshot = loadRegistrySnapshotFixture();
   const mainnet  = snapshot.networks.find(network => network.chainId === 1)!;
@@ -69,10 +58,10 @@ async function unreviewedCandidate(): Promise<{ db: D1Database, versionId: strin
 
 const auth = { 'Authorization': `Bearer ${ADMIN_TOKEN}` };
 
-function post(path: string, body?: unknown): Promise<Response> {
+function post(path: string, body?: unknown, token: string = ADMIN_TOKEN): Promise<Response> {
   return server.fetch(path, {
     method:  'POST',
-    headers: { ...auth, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    headers: { 'Authorization': `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }) as unknown as Promise<Response>;
 }
@@ -145,8 +134,12 @@ t.test('the seed, cut to what the draft holds, reviews a first import once', asy
   t.equal(closed.status, 409, 'and takes no overlay from then on');
   t.match((await closed.json() as Refused).error.message, /validated registry version cannot be changed/, 'since it is no draft any more');
 
+  const approved = await post(`/registry/v1/admin/versions/${versionId}/approve`, {
+    reason: 'read the seed', expectedActiveVersionId: null, expectedSnapshotChecksum: await snapshotChecksumOf(db, versionId),
+  }, APPROVER_TOKEN);
+  t.equal(approved.status, 200, 'one admin approves it');
   const activated = await post(`/registry/v1/admin/versions/${versionId}/activate`, { reason: 'first registry version', expectedActiveVersionId: null });
-  t.equal(activated.status, 200, 'it is switched on');
+  t.equal(activated.status, 200, 'and another switches it on');
   const active = await (await server.fetch('/registry/v1/active')).json() as RegistrySnapshotV1;
   const served = active.networks.flatMap(network => network.markets.map(market => ({ key: marketKey(network.chainId, market.deploymentKey), market })));
   t.same(served.map(({ key }) => key).sort(), Object.keys(body.markets).sort(), 'serving the markets the seed describes, and not the other one');

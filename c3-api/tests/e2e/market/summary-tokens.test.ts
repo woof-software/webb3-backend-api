@@ -158,15 +158,16 @@ function fixedPumpBtc(expiresAt: string | null): RegistrySnapshotV1 {
  * deployment key: the latest block less what its creation block leaves over
  * of a minute's blocks on its chain, as the minutely index projects it — five
  * blocks on mainnet, and thirty on Base and on Scroll — with the timestamp the
- * node gives it, a second older for each block below the latest.
+ * node gives it, older by the network's average block time for each block
+ * below the latest.
  */
 const MARKET_BLOCK_REFS: Record<string, BlockRefV1> = {
-  '1 usdc':      { number: 23_499_996, timestamp: 1_791_204_926 },
+  '1 usdc':      { number: 23_499_996, timestamp: 1_791_204_882 },
   '1 weth':      { number: 23_500_000, timestamp: 1_791_204_930 },
-  '1 usdt':      { number: 23_499_997, timestamp: 1_791_204_927 },
-  '1 wbtc':      { number: 23_499_997, timestamp: 1_791_204_927 },
-  '8453 aero':   { number: 23_499_995, timestamp: 1_791_204_925 },
-  '534352 usdc': { number: 23_499_984, timestamp: 1_791_204_914 },
+  '1 usdt':      { number: 23_499_997, timestamp: 1_791_204_894 },
+  '1 wbtc':      { number: 23_499_997, timestamp: 1_791_204_894 },
+  '8453 aero':   { number: 23_499_995, timestamp: 1_791_204_920 },
+  '534352 usdc': { number: 23_499_984, timestamp: 1_791_204_898 },
 };
 const MARKET_BLOCKS = Object.fromEntries(Object.entries(MARKET_BLOCK_REFS).map(([ market, { number } ]) => [ market, number ]));
 
@@ -623,16 +624,18 @@ const saidOf = (collateral: Collateral) => picked(collateral, ...decidedBy.shown
 /*
  * The deprecated and the hidden decisions are read as the active reads read
  * them: from D1, or, while D1 cannot be reached, from the record the worker
- * keeps of each kind, and an answer marked with those says that it could not
- * be confirmed. So are the inactive markets, which mark USDT's market here.
- * The strategic ones have no record, and what they decide is left out. Every
- * value here is worth less than the threshold, so a collateral its Comet
- * neither hides nor deprecates is told nothing of whether it is shown, as a
- * strategic mark would show it, while one its Comet hides or has deprecated
- * is not shown there whatever they say. Either way the summary is answered: a
- * summary is every market's.
+ * keeps of each kind, beside the version D1 last named, and the answer says
+ * how old that version is. So are the inactive markets, which mark USDT's
+ * market here. Decisions D1 did not give beside the version it did are not
+ * read: what the deprecated and the hidden ones decide is left out, as is
+ * what the strategic ones decide, which have no record, and inactive markets
+ * not read leave every market active. Every value here is worth less than
+ * the threshold, so a collateral its Comet neither hides nor deprecates is
+ * told nothing of whether it is shown, as a strategic mark would show it,
+ * while one its Comet hides or has deprecated is not shown there whatever
+ * they say. Either way the summary is answered: a summary is every market's.
  */
-t.test('while D1 cannot be reached, the deprecated and the hidden decisions come from their records and are said to be unconfirmed', async t => {
+t.test('while D1 cannot be reached, the deprecated and the hidden decisions and the inactive markets come from their records, beside the version it last named', async t => {
   const { registry, env, get } = await workerOf(t);
   const logs = consoleLines(t, [ 'error', 'warn' ], { prefixed: true });
   await decide(registry.db, 'usdt', 'XAUt');
@@ -655,14 +658,20 @@ t.test('while D1 cannot be reached, the deprecated and the hidden decisions come
   const before = await summaryOf(confirmed);
   t.equal(entryOf(before, 'usdt').is_inactive, true, 'USDT\'s market inactive');
 
-  for (const [ kind, failing ] of [
-    [ 'deprecated', statementsOf(DEPRECATED_COLLATERALS) ], [ 'hidden', statementsOf(HIDDEN_COLLATERALS) ], [ 'inactive', statementsOf(INACTIVE_MARKETS) ],
-  ] as const) {
+  for (const [ kind, failing ] of [ [ 'deprecated', statementsOf(DEPRECATED_COLLATERALS) ], [ 'hidden', statementsOf(HIDDEN_COLLATERALS) ] ] as const) {
     const partly = await get(OF_MAINNET, { APP_DB: failingStatements(registry.db, failing) });
-    t.same([ partly.headers.get('x-registry-stale'), partly.headers.get('cache-control') ], [ '0', 'no-store' ],
-      `${kind} decisions D1 did not give, the version it did: the decisions last recorded, said to be no older than now, and not to be kept`);
-    t.equal(JSON.stringify(await summaryOf(partly)), JSON.stringify(before), 'which mark the collaterals as D1 did');
+    t.same([ partly.headers.get('x-registry-stale'), partly.headers.get('cache-control') ], [ null, null ],
+      `${kind} decisions D1 did not give, the version it did: an answer of the version that is on`);
+    t.strictSame(await summaryOf(partly), unreadSummary(before, [ kind ]),
+      `which leaves out what the ${kind} decisions decide, rather than mark the collaterals with the ones last recorded`);
+    t.ok(logs.some(line => line === `error: the summary could not read the ${kind} collateral decisions`), 'and logs them as decisions not read');
   }
+  const partly = await get(OF_MAINNET, { APP_DB: failingStatements(registry.db, statementsOf(INACTIVE_MARKETS)) });
+  t.same([ partly.headers.get('x-registry-stale'), partly.headers.get('cache-control') ], [ null, null ],
+    'inactive markets D1 did not give, the version it did: an answer of the version that is on');
+  t.equal(JSON.stringify(await summaryOf(partly)), JSON.stringify(before.map(entry => isUsdt(entry) ? { ...entry, is_inactive: false } : entry)),
+    'which answers every market active, rather than USDT\'s inactive by the inactive markets last recorded');
+  t.ok(logs.some(line => line === 'error: the summary could not read the inactive market decisions'), 'and logs them as decisions not read');
 
   down = true;
   const response = await get(OF_MAINNET, { APP_DB: db });
@@ -688,10 +697,10 @@ t.test('while D1 cannot be reached, the deprecated and the hidden decisions come
     before.map(entry => ({ ...entry, collaterals: entry.collaterals!.map(collateral => without(collateral, ...strategic)) })),
     'and everything else as when D1 answered');
   for (const kind of [ 'deprecated', 'hidden' ]) {
-    t.ok(logs.some(line => line === `warn: ${kind} collateral decisions unreadable; answering with the ones last recorded`),
+    t.ok(logs.some(line => line === `warn: ${kind} collateral decisions unreadable`),
       `the log says where the ${kind} decisions came from`);
   }
-  t.ok(logs.some(line => line === 'warn: inactive market decisions unreadable; answering with the ones last recorded'),
+  t.ok(logs.some(line => line === 'warn: inactive market decisions unreadable'),
     'and where the inactive markets came from');
   t.ok(logs.some(line => line === 'error: the summary could not read the token policies'), 'and which decisions could not be read');
 });

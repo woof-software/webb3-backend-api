@@ -16,7 +16,7 @@ import { activateVersion } from '../../../src/registry/repository.js';
 
 import { foreignKeyViolations } from '../../util/d1.js';
 import { ADMIN_ACTOR, adminClient, count, freshActive, seedValidated } from '../../util/registry-admin.js';
-import { loadRegistrySnapshotFixture } from '../../util/registry-fixture.js';
+import { approveSeeded, loadRegistrySnapshotFixture } from '../../util/registry-fixture.js';
 import { registryHarness } from '../../util/registry-harness.js';
 import { readSeedInactive, readSeedInactiveText } from '../../util/registry-seed.js';
 
@@ -40,7 +40,7 @@ import { INACTIVE_MARKETS, decisionScenarios } from './decision-scenarios.js';
  * inactive-market-routes.test.ts, and the record an outage answers /summary
  * with in inactive-market-reads.test.ts.
  */
-const harness = await registryHarness({ admin: true, vars: { COMET_REGISTRY_ADMIN_ACTOR: ADMIN_ACTOR } });
+const harness = await registryHarness({ admin: true });
 const admin   = adminClient(harness.server);
 
 decisionScenarios(harness, INACTIVE_MARKETS);
@@ -77,12 +77,14 @@ function marked(rows: Array<{ chainId: number, deploymentKey?: string | null, is
 }
 
 /*
- * A fresh database with `networks` validated and active, switched on through
- * the repository so that the setup spends nothing of the limiter's budget.
+ * A fresh database with `networks` validated and active, approved and
+ * switched on through the repository so that the setup spends nothing of the
+ * limiter's budget.
  */
 async function activeWith(networks: NetworkV1[]): Promise<{ db: D1Database, versionId: string }> {
   const db        = await harness.freshDatabase();
   const versionId = await seedValidated(db, { networks });
+  await approveSeeded(db, versionId);
   await activateVersion(db, { versionId, action: 'activate', actor: 'test-seed', reason: 'seeded for a test' });
   return { db, versionId };
 }
@@ -100,7 +102,7 @@ t.test('a list of inactive markets is exported, reviewed, and applied as one, ap
   const { db, versionId } = await freshActive(harness, { activate: true });
   await setInactiveMarket(db, { chainId: 1, cometAddress: WBTC, isInactive: true, actor: ADMIN_ACTOR, reason: 'decided by hand' });
   await setCollateral(db, DEPRECATED_COLLATERAL_KIND, {
-    chainId: 1, cometAddress: USDT, tokenAddress: METH, isDeprecated: true, actor: ADMIN_ACTOR, reason: 'Linear COM-18',
+    chainId: 1, cometAddress: USDT, tokenAddress: METH, isDeprecated: true, actor: ADMIN_ACTOR, reason: 'no longer offered',
   });
   await setCollateral(db, HIDDEN_COLLATERAL_KIND, {
     chainId: 1, cometAddress: USDC, tokenAddress: WEETH, isHidden: true, actor: ADMIN_ACTOR, reason: 'not for discovery',
@@ -249,8 +251,8 @@ t.test('the first list of inactive markets is reviewed and applied as one', asyn
  * other's. A version that drops one of the two keeps that one's decision
  * apart, as it stands, though it holds the Comet on the other chain, and
  * lists the other with its own. That list is applied, and those versions are
- * switched on and exported, through the repository, which spends nothing of
- * the limiter's budget.
+ * approved, switched on and exported, through the repository, which spends
+ * nothing of the limiter's budget.
  */
 t.test('one Comet on two chains is two markets, each decided apart', async t => {
   const networks = snapshot.networks.map(network => network.chainId !== 8453 ? network : {
@@ -288,6 +290,7 @@ t.test('one Comet on two chains is two markets, each decided apart', async t => 
   // a version of these networks switched on, then what the export lists of the Comet, and the decisions it keeps apart
   const under = async (held: NetworkV1[]) => {
     const versionId = await seedValidated(db, { networks: held, versionId: randomUUID() });
+    await approveSeeded(db, versionId);
     await activateVersion(db, { versionId, action: 'activate', actor: 'test-seed', reason: 'seeded for a test' });
     const { inactiveMarkets, retained } = await exportInactiveMarkets(db);
     return { listed: inactiveMarkets.filter(row => row.cometAddress === USDT).map(row => [ row.chainId, row.deploymentKey, row.isInactive ]), retained };

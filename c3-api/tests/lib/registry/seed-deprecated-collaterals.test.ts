@@ -7,7 +7,7 @@ import { readSeedComets, readSeedDeprecated, readSeedDeprecatedText } from '../.
 
 /*
  * The first list of deprecated collaterals is the body of
- * `POST …/deprecated-collaterals/review` and `/apply` that step 7 of the
+ * `POST …/deprecated-collaterals/review` and `/apply` that step 8 of the
  * runbook's first bring-up sends once the seed's version is on, and review
  * holds every row against that version. What holds without one is held here:
  * the file's form, and each row against what the repository knows — the
@@ -21,7 +21,7 @@ const text   = readSeedDeprecatedText();
 const list   = readSeedDeprecated();
 const comets = readSeedComets();
 
-const REASON = 'Deprecated collateral the app hid by its own list until the registry served it (Linear COM-18)';
+const REASON = 'Deprecated collateral the app hid by its own list until the registry served it';
 
 // a row as the export writes one
 const ROW = [ 'chainId', 'cometAddress', 'deploymentKey', 'tokenAddress', 'symbol', 'isDeprecated' ];

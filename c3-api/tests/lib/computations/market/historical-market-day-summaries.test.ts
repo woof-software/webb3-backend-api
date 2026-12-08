@@ -6,12 +6,11 @@ import * as jsonUtil from '../../../util/json.js';
 import * as Eth      from '../../../../lib/eth-constants.js';
 import * as Debug    from '../../../../lib/debug-log.js';
 import * as Flags    from '../../../../lib/flags.js';
-import * as Fallible from '../../../../lib/fallible/fallible.js';
 import { BigNumber } from '../../../../lib/bignumber.js';
 import { BigFixnum } from '../../../../lib/bigfixnum.js';
 
-import * as Index      from '../../../../lib/symbolic/index.js';
 import * as Evaluator  from '../../../../lib/symbolic/evaluator.js';
+import { versionedName } from '../../../../lib/symbolic/computation.js';
 import { MemoryCache } from '../../../../lib/symbolic/cache.js';
 
 import * as KnownNetwork from '../../../../lib/well-known/networks/network.js';
@@ -156,22 +155,21 @@ t.test(`historical-market-day-summaries@startBlock:${startBlock.number}`, async 
   }
 
   /*
-   * Check salient cache entries.
+   * Check salient cache entries: the first block of each past UTC day, the
+   * market on that day by its date, and the history by its start date.
    */
-  const enumerated = Fallible.must(Index.DailyBlockIndex.enumerate(
-    { network, contract, block: startBlock },
-    -30,
+  const pastDates = Array.from({ length: 29 }, (_, index) => (
+    Eth.Timestamp.toDateString(startBlock.timestamp - 60 * 60 * 24 * (29 - index))
   ));
   const cachedKeys1 = Object.keys(cache.store);
-  const expectedKeys = enumerated.flatMap(({ contract, network, block }) => [
-    `marketSummary-v8:(block:${block.number};`
-      + `contract:${contract.key()};network:${network})`,
-    `marketDaySummary-v8:(contract:${contract.key()};`
-      + `date:${Eth.Timestamp.toDateString(Eth.estimateBlockTimestamp(network, block))};`
+  const expectedKeys = pastDates.flatMap(date => [
+    `${versionedName('dayOpeningBlock', market.dayOpeningBlock.version)}:(date:${date};network:${network})`,
+    `${versionedName('marketDaySummary', market.marketDaySummary.version)}:(contract:${contract.key()};`
+      + `date:${date};`
       + `network:${network})`,
   ])
   .concat([
-    `historicalMarketDaySummaries-v8:(contract:${contract.key()};`
+    `${versionedName('historicalMarketDaySummaries', market.historicalMarketDaySummaries.version)}:(contract:${contract.key()};`
       + `daysBack:30;`
       + `network:${network};`
       + `startDate:${Eth.Timestamp.toDateString(startBlock.timestamp)})`,
@@ -183,8 +181,8 @@ t.test(`historical-market-day-summaries@startBlock:${startBlock.number}`, async 
   }
 
   /*
-   * check that re-running with an already-projected startBlock (so,
-   * already included in the index) actually persists to cache properly.
+   * check that re-running from the same start block answers the kept
+   * history.
    */
   const historicalSummaries2 = await evaluator.evaluate(evaluator.pull1({
     historicalMarketDaySummaries: {
@@ -198,7 +196,7 @@ t.test(`historical-market-day-summaries@startBlock:${startBlock.number}`, async 
     }
   }));
   t.strictSame(historicalSummaries2, historicalSummaries,
-    `re-running with projected startBlock yields the same result`
+    `re-running from the same start block yields the same result`
   );
   const cachedKeys2 = Object.keys(cache.store);
   t.strictSame(cachedKeys2, cachedKeys1, `cached keys do not change`);
