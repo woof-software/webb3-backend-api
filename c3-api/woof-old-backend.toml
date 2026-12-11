@@ -1,0 +1,51 @@
+main = "./entrypoint"
+
+# support most-recent cloudflare workers features as of writing
+compatibility_date = "2026-06-25"
+# nodejs_compat flag is needed to access builtins, e.g. Buffer
+# (replaces the deprecated node_compat = true)
+compatibility_flags = ["nodejs_compat"]
+# worker will not deploy to *.workers.dev built-in preview/dev environment
+workers_dev = true
+
+# in the default env, the worker should run locally
+name = "woof-c3-api-old"
+
+# and running locally, the worker should bind to ephemeral KV stores
+# [preview_]id are meaningless but mandatory for `wrangler dev --local`
+kv_namespaces = [
+    { binding = "kv_testnet", id = "d8b9ab3804784e65a07b0046474ecd82" },
+    { binding = "kv_mainnet", id = "d3d9a5cbb7794fd596e95e7f215d3d6f" },
+]
+
+# [1] in deployed environments, we need service bindings in order to send
+# requests to other workers within the same Cloudflare zone -- but when
+# developing locally, we can just invoke other workers over the network
+services = []
+
+[vars]
+DEBUG = "fetch"
+ENVIRONMENT = "local"
+MEMORY_CACHE_SEED = "local"
+V3_API_HOST = "woof-c3-api-old.dmitriy-a19.workers.dev"
+NODE_PROXY_HOST = "woof-node-provider-proxy.internal"
+NODE_PROXY_KEY = ""
+BLOCK_NATIVE_API_KEY = ""
+FLAGS_ETH_COMPUTATION_INDEX_BIAS = "default"
+
+[[vars.URL_SERVICE_BINDING_OVERRIDES]]
+# we don't need to map any URLs to service bindings, there are none [1]
+host = "woof-node-provider-proxy.internal"
+binding = "node_provider_proxy"
+
+[limits]
+cpu_ms = 60000
+subrequests = 1000000
+
+[[ratelimits]]
+name = "REGISTRY_ADMIN_AUTH_RATE_LIMITER"
+namespace_id = "4002"
+
+[ratelimits.simple]
+limit = 60
+period = 60
