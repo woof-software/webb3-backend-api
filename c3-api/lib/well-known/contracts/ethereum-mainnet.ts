@@ -1222,6 +1222,61 @@ const Comet_01iusdc = Comet(<const>{
 
 const market01iusdc = <const>[Comet_01iusdc];
 
+/*
+ * Test-only deployment: "Compound TEST SP2 USDC" (ctestSP2USDCv3), served by
+ * the separate test backend deployed from this branch.
+ *
+ * !! WARNING: NOTHING IN THE CODE HIDES THIS MARKET. !!
+ *
+ * getCometContractsForNetwork() returns every Comet declared for a network, so
+ * this market appears in every `all-contracts` aggregate response -- including
+ * the market list the v3 frontend reads. This declaration must not be merged
+ * to main or deployed to production.
+ *
+ * Read off-chain on 2026-12-11:
+ *
+ *   - the implementation is CometWithExtendedAssetList
+ *     (0x9aC36590F02A7Eb4beEa9bf35F40d5E4A61F71b3), the extension
+ *     0x49dEAa50c2138584fDF480DaF89e1e0496E893D0;
+ *   - governor() and pauseGuardian() are an EOA
+ *     (0x480905619075F892304c470057c0De9BEe38f899), and the proxy admin is
+ *     0xD8c3140a3Ca5ab62D20967838cd42FC50D175322, not the mainnet Timelock /
+ *     CometProxyAdmin;
+ *   - USDC base, priced by the production USDC / USD feed; WETH, wstETH,
+ *     cbBTC, WBTC and USDT collateral, priced by production feeds;
+ *   - no rewards: rewardConfig(ctestSP2USDCv3) returns rewardToken == 0x0 on
+ *     its own CometRewards (0x4B478E1bdcB6DDC217e577568240B77753Faad8a) and on
+ *     the canonical one, and both tracking speeds are 0. Like ciUSDCv3, it is
+ *     declared against the canonical CometRewards, which keeps the
+ *     one-CometRewards-per-network assumption in get-reward-configs-sleuth.ts
+ *     true. If rewards are ever configured on its own CometRewards, that
+ *     assumption needs revisiting.
+ *
+ * Transaction history lists it in GetAllStreamEvents() in
+ * src/transaction-history-handler/transaction-history-items-handler.ts.
+ */
+const Comet_01testsp2usdc = Comet({
+  displayName: "ctestSP2USDCv3",
+  aliases: ["01-testsp2usdc", "ctestSP2USDCv3"],
+  base: {
+    asset: USDC,
+    priceFeed: USDC_USD_priceFeed,
+  },
+  rewards: {
+    asset: COMP,
+    contract: CometRewards,
+    priceFeed: COMP_USD_priceFeed,
+  },
+  network: "ethereum-mainnet",
+  address: "0x9D0af01114062F0E8c86da287FbCFc1006781911",
+  block: {
+    number: 26606356,
+    timestamp: 1796984711,
+  },
+} as const);
+
+const market01testsp2usdc = [Comet_01testsp2usdc] as const;
+
 // governance
 const Timelock = UntypedContract("Timelock", <const>{
   aliases: ["default"],
@@ -2000,6 +2055,7 @@ const contractData = [
   ...market01usds,
   ...market01wbtc,
   ...market01iusdc,
+  ...market01testsp2usdc,
   // everything else...
   ...misc,
 ] as const;

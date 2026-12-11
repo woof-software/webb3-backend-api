@@ -151,6 +151,8 @@ function GetAllStreamEvents(): { network: KnownNetwork.Name, marketContractAddre
        * addressed here.
        */
       Eth.wellKnownContractsByNetwork['ethereum-mainnet']['Comet']['ciUSDCv3'].address,
+      // the test market of this branch's test backend, for the same reason
+      Eth.wellKnownContractsByNetwork['ethereum-mainnet']['Comet']['ctestSP2USDCv3'].address,
     ],
     rewardsContractAddress: Eth.wellKnownContractsByNetwork['ethereum-mainnet']['Comet']['cUSDCv3'].rewards.contract.address,
   });

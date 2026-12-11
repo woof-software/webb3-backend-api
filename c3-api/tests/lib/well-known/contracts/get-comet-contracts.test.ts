@@ -19,6 +19,7 @@ import '../../../../shim/node-self.js';
 
 const network = 'ethereum-mainnet' as const;
 const iusdcAddress = '0x207158a267CBD2598BB3d611D8CBdEE2709F2F8C';
+const testSp2UsdcAddress = '0x9D0af01114062F0E8c86da287FbCFc1006781911';
 const cometRewardsAddress = '0x1b0e765f6224c21223aea2af16c1c46e38885a40';
 
 t.test('ciUSDCv3 is aggregated alongside the other ethereum-mainnet markets', async t => {
@@ -86,5 +87,24 @@ t.test('registry lookups resolve ciUSDCv3', async t => {
     (wellKnown as any)['CometRewards']['default'].address,
     cometRewardsAddress,
     'the canonical CometRewards still owns the default alias'
+  );
+});
+
+t.test('the ctestSP2USDCv3 test market is aggregated and resolves', async t => {
+  const wellKnown = wellKnownContractsByNetwork[network];
+
+  t.ok(
+    getCometContractsForNetwork(network).some(({ address }) => address === testSp2UsdcAddress),
+    'ctestSP2USDCv3 is returned by getCometContractsForNetwork'
+  );
+  t.equal(
+    (wellKnown as any)['Comet']['ctestSP2USDCv3'].address,
+    testSp2UsdcAddress,
+    'resolves by displayName alias'
+  );
+  t.equal(
+    (wellKnown as any)['Comet']['01-testsp2usdc'].address,
+    testSp2UsdcAddress,
+    'resolves by 01-testsp2usdc alias'
   );
 });
