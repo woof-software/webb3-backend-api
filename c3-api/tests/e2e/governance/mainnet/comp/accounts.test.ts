@@ -8,6 +8,7 @@ import {
   MemoryKv,
   encodeSeed,
 } from '../../../../util/kv.js';
+import { makeTestEnv } from '../../../../util/test-env.js';
 
 import C3Api, { Env } from '../../../../../entrypoint.js';
 
@@ -50,7 +51,8 @@ t.before(() => {
   global.fetch = mock.fetch({ passthrough: flags.testAllowFetchPassthrough });
 });
 
-t.test(`/${route}`, async t => {
+// SKIPPED: this route depends on the Tally API, which c3-api no longer handles.
+t.skip(`/${route}`, async t => {
   /*
    * 1. Setup
    */
@@ -70,12 +72,7 @@ t.test(`/${route}`, async t => {
    */
   // pre-encode seed JSON into in-memory KV format so we only encode once.
   const seed = encodeSeed(seedJson);
-  const testEnv: Env = Object.assign({
-    'TALLY_API_KEY':     'test',
-    'V3_API_HOST':         'test',
-    'NODE_PROXY_HOST':     'test',
-    'NODE_PROXY_KEY':      'test',
-    'ENVIRONMENT':       'test',
+  const testEnv: Env = makeTestEnv({
     'MEMORY_CACHE_SEED': 'governance-accounts',
     'kv_testnet': MemoryKv({ seed }),
     'kv_mainnet': MemoryKv({ seed }),
