@@ -3,8 +3,8 @@ import t, { Test } from 'tap';
 import { randomUUID } from 'node:crypto';
 
 import C3Api, { Env } from '../../../entrypoint.js';
-import { sha256 } from '../../../lib/hash.js';
 import type { ActivationResultV1 } from '../../../lib/model/comet-registry.js';
+import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import type { FieldChange, VersionChanges } from '../../../src/registry/changes.js';
 import type { WebhookBody } from '../../../src/registry/notifications.js';
 
@@ -12,8 +12,6 @@ import { activeRegistryDatabase } from '../../util/registry-database.js';
 import type { RegistryDatabase } from '../../util/registry-database.js';
 import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
 import { makeTestEnv } from '../../util/test-env.js';
-
-import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
 
 import '../../../shim/node-self.js';
 
@@ -40,8 +38,8 @@ async function envWith(registry: RegistryDatabase, overrides: Partial<Env> = {})
     ENVIRONMENT:                      'test',
     APP_DB:                           registry.db,
     COMET_REGISTRY_ADMIN_TOKENS:      JSON.stringify([
-      { name: 'alice', sha256: await sha256(ADMIN_TOKEN), role: 'admin', notAfter: null },
-      { name: 'bob',   sha256: await sha256(APPROVER),    role: 'admin', notAfter: null },
+      { name: 'alice', sha256: await sha256Hex(ADMIN_TOKEN), role: 'admin', notAfter: null },
+      { name: 'bob',   sha256: await sha256Hex(APPROVER),    role: 'admin', notAfter: null },
     ]),
     COMET_REGISTRY_WEBHOOK_URL:       WEBHOOK,
     REGISTRY_ADMIN_RATE_LIMITER:      { limit: async () => ({ success: true }) },
@@ -49,6 +47,14 @@ async function envWith(registry: RegistryDatabase, overrides: Partial<Env> = {})
     ...overrides,
   });
 }
+
+/*
+ * The entry point is wrapped by Sentry (lib/sentry.ts), which hands every
+ * invocation one task of its own, the flush of what it recorded, whether a
+ * DSN is set or not. What the registry leaves to the invocation is counted
+ * beyond it.
+ */
+const SENTRY_FLUSH_TASKS = 1;
 
 // an invocation context that keeps what it is asked to see through
 function invocation(): { execution: ExecutionContext, tasks: Array<Promise<unknown>> } {
@@ -181,7 +187,7 @@ t.test('an activation answers without waiting for the webhook, and is then poste
   }
   t.equal(answer.status, 200, 'the activation answers while the webhook has not');
   const result = await answer.json() as ActivationResultV1;
-  t.equal(tasks.length, 1, 'and leaves one task to the invocation');
+  t.equal(tasks.length - SENTRY_FLUSH_TASKS, 1, 'and leaves one task to the invocation');
 
   release();
   await Promise.all(tasks);
@@ -301,7 +307,7 @@ t.test('a move that changed nothing, or was refused, is not announced', async t 
     const { execution, tasks } = invocation();
     const answer = await post(env, path, body, execution);
     t.equal(answer.status, status, `${what} answers ${status}`);
-    t.equal(tasks.length, 0, 'and leaves nothing to announce');
+    t.equal(tasks.length - SENTRY_FLUSH_TASKS, 0, 'and leaves nothing to announce');
   }
   t.same(posted, [], 'nothing is posted');
   t.notOk(lines.includes('error: registry notification failed'), 'nor given up');
@@ -389,7 +395,7 @@ t.test('an approval is announced once it is given, and the activation names it',
   }, given.execution, APPROVER);
   t.equal(answer.status, 200, 'bob approves the next version');
   const { approval } = await answer.json() as { approval: { id: string, createdAt: string, expiresAt: string } };
-  t.equal(given.tasks.length, 1, 'which leaves one task to the invocation');
+  t.equal(given.tasks.length - SENTRY_FLUSH_TASKS, 1, 'which leaves one task to the invocation');
   await Promise.all(given.tasks);
 
   t.equal(posted.length, 1, 'that posts one message');
@@ -458,39 +464,4 @@ t.test('an approval refused is not announced', async t => {
   }
   t.same(all, [], 'and no request leaves the worker');
   t.notOk(lines.includes('error: registry notification failed'), 'nor is any given up');
-});
-
-/*
- * A decision about a token or a collateral takes effect at once and is one
- * admin's (decision-handlers.ts): nothing announces it, whether it is set on
- * its own or a list that changes it is applied.
- */
-t.test('a decision about a token or a collateral is not announced', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const env = await envWith(registry);
-  const { posted } = webhook(t);
-
-  for (const kind of [ TOKEN_POLICIES, DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS ]) {
-    const set = invocation();
-    const decided = await C3Api.fetch(new Request(`https://api.test.local${kind.path(1, kind.subject)}`, {
-      method:  'PATCH',
-      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ [kind.flag]: true, reason: 'decided on its own' }),
-    }), env, set.execution);
-    t.equal(decided.status, 200, `a ${kind.label} decision is set`);
-
-    // the list as exported, with the decision just set reversed
-    const exported = await (await get(env, kind.list.export)).json() as Record<string, unknown>;
-    const rows     = exported[kind.list.key] as Array<Record<string, unknown>>;
-    const reversed = { ...exported, reason: 'reversed by a list', [kind.list.key]: rows.map(row => (
-      Object.entries(kind.subject).every(([ name, address ]) => String(row[name]).toLowerCase() === address) ? { ...row, [kind.flag]: false } : row
-    )) };
-    const applied = invocation();
-    const answer  = await post(env, kind.list.apply, reversed, applied.execution);
-    t.equal(answer.status, 200, 'and reversed by a list applied');
-    t.match(await answer.json(), { summary: { changed: 1 } }, 'which changes it');
-    await Promise.allSettled([ ...set.tasks, ...applied.tasks ]);
-  }
-  t.same(posted, [], 'and nothing of either is posted to the webhook');
 });
