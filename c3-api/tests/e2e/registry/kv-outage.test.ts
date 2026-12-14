@@ -5,11 +5,11 @@ import { randomUUID } from 'node:crypto';
 import C3Api, { Env } from '../../../entrypoint.js';
 import { POINTER_KEY } from '../../../src/registry/cache.js';
 import { DEPRECATED_KEY, HIDDEN_KEY } from '../../../src/registry/collateral-decisions.js';
-import { INACTIVE_KEY } from '../../../src/registry/inactive-markets.js';
 import { maintainRegistryCache } from '../../../src/registry/scheduled.js';
 
 import { consoleLines } from '../../util/console.js';
 import { executionContext, settledWithin } from '../../util/execution-context.js';
+import type { Handed } from '../../util/execution-context.js';
 import { MemoryKv, refusingKv } from '../../util/kv.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import { seedCandidate, snapshotChecksumOf } from '../../util/registry-fixture.js';
@@ -139,22 +139,6 @@ t.test('a deprecated or a hidden decision answers as committed, though its recor
   t.notOk(logs.some(line => line.startsWith('error:')), 'not an error');
 });
 
-// a decision about a market records the inactive markets for /summary the same way, under a key of their own (inactive-markets.ts)
-t.test('an inactive market decision answers as committed, though its record could not be written', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const logs = captureLogs(t);
-  const env  = await envWith({ APP_DB: registry.db });
-
-  const usdt    = registry.snapshot.networks.find(network => network.chainId === 1)!.markets.find(market => market.deploymentKey === 'usdt')!;
-  const decided = await post(env, `/registry/v1/admin/networks/1/markets/${usdt.contracts.comet}/inactive`,
-    { isInactive: true, reason: 'the namespace does not answer' }, 'PATCH');
-  t.equal(decided.status, 200, 'an inactive market decision answers 200');
-  t.match(await decided.json(), { isInactive: true, changed: true }, 'with the decision it committed');
-  t.ok(logs.includes('warn: inactive market record unwritable'), 'its record, which the namespace did not take, a warning');
-  t.notOk(logs.some(line => line.startsWith('error:')), 'not an error');
-});
-
 /*
  * An import warms the candidate it validated the way a validation does, once
  * the run has closed. The run here has no root left to import, so the sync
@@ -239,9 +223,9 @@ t.test('a database that cannot be reached, with a namespace that does not answer
 
 /*
  * Bindings of `store` that hold back the writes of the records an outage
- * reads — the pointer record, the deprecated and the hidden collateral
- * decisions, and the inactive markets — until `release`. Each binding is an
- * isolate that has written none of them yet.
+ * reads — the pointer record, and the deprecated and the hidden collateral
+ * decisions — until `release`. Each binding is an isolate that has written
+ * none of them yet.
  */
 function heldRecords(store: KVNamespace): { binding: () => KVNamespace, release: () => void } {
   let release!: () => void;
@@ -251,7 +235,7 @@ function heldRecords(store: KVNamespace): { binding: () => KVNamespace, release:
       const value = Reflect.get(target, property, receiver);
       if (property === 'put' && typeof(value) === 'function') {
         return async (...parameters: unknown[]) => {
-          if (parameters[0] === POINTER_KEY || parameters[0] === DEPRECATED_KEY || parameters[0] === HIDDEN_KEY || parameters[0] === INACTIVE_KEY) {
+          if (parameters[0] === POINTER_KEY || parameters[0] === DEPRECATED_KEY || parameters[0] === HIDDEN_KEY) {
             await released;
           }
           return (value as (...parameters: unknown[]) => unknown).apply(target, parameters);
@@ -285,7 +269,14 @@ t.test('a namespace slow to take a write holds no answer: the records an outage 
   const market   = await request(`/market/${MAINNET}/${UNKNOWN}/summary`);
   t.ok(await settledWithin(Promise.all([ active.answer, networks.answer, market.answer ]), 5000),
     'the registry routes and a market route answer while those writes are held');
-  t.same([ active.handed, networks.handed, market.handed ].map(handed => handed.map(entry => entry.settled)), [ [ false, false, false ], [ false ], [ false ] ],
+  /*
+   * Sentry's wrapper of the entry point may hand the invocation a flush of its
+   * own as well, which settles at once. What a request handed over that is
+   * still running half a second on is a write the namespace holds back.
+   */
+  const running = async (handed: Handed[]) =>
+    (await Promise.all(handed.map(entry => settledWithin(entry.work, 500)))).filter(settled => !settled).length;
+  t.same(await Promise.all([ active.handed, networks.handed, market.handed ].map(running)), [ 3, 1, 1 ],
     'each having handed its writes to waitUntil, where they are held: the pointer record, and on /active the record of either kind of decision');
   t.same([ await store.get(POINTER_KEY), await store.get(DEPRECATED_KEY), await store.get(HIDDEN_KEY) ], [ null, null, null ],
     'none of which has landed');

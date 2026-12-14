@@ -13,7 +13,7 @@ import type { RegistryDatabase } from '../../util/registry-database.js';
 import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
 import { makeTestEnv } from '../../util/test-env.js';
 
-import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, INACTIVE_MARKETS, TOKEN_POLICIES } from './decision-scenarios.js';
+import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
 
 import '../../../shim/node-self.js';
 
@@ -49,6 +49,14 @@ async function envWith(registry: RegistryDatabase, overrides: Partial<Env> = {})
     ...overrides,
   });
 }
+
+/*
+ * The entry point is wrapped by Sentry (lib/sentry.ts), which hands every
+ * invocation one task of its own, the flush of what it recorded, whether a
+ * DSN is set or not. What the registry leaves to the invocation is counted
+ * beyond it.
+ */
+const SENTRY_FLUSH_TASKS = 1;
 
 // an invocation context that keeps what it is asked to see through
 function invocation(): { execution: ExecutionContext, tasks: Array<Promise<unknown>> } {
@@ -181,7 +189,7 @@ t.test('an activation answers without waiting for the webhook, and is then poste
   }
   t.equal(answer.status, 200, 'the activation answers while the webhook has not');
   const result = await answer.json() as ActivationResultV1;
-  t.equal(tasks.length, 1, 'and leaves one task to the invocation');
+  t.equal(tasks.length - SENTRY_FLUSH_TASKS, 1, 'and leaves one task to the invocation');
 
   release();
   await Promise.all(tasks);
@@ -301,7 +309,7 @@ t.test('a move that changed nothing, or was refused, is not announced', async t 
     const { execution, tasks } = invocation();
     const answer = await post(env, path, body, execution);
     t.equal(answer.status, status, `${what} answers ${status}`);
-    t.equal(tasks.length, 0, 'and leaves nothing to announce');
+    t.equal(tasks.length - SENTRY_FLUSH_TASKS, 0, 'and leaves nothing to announce');
   }
   t.same(posted, [], 'nothing is posted');
   t.notOk(lines.includes('error: registry notification failed'), 'nor given up');
@@ -389,7 +397,7 @@ t.test('an approval is announced once it is given, and the activation names it',
   }, given.execution, APPROVER);
   t.equal(answer.status, 200, 'bob approves the next version');
   const { approval } = await answer.json() as { approval: { id: string, createdAt: string, expiresAt: string } };
-  t.equal(given.tasks.length, 1, 'which leaves one task to the invocation');
+  t.equal(given.tasks.length - SENTRY_FLUSH_TASKS, 1, 'which leaves one task to the invocation');
   await Promise.all(given.tasks);
 
   t.equal(posted.length, 1, 'that posts one message');
@@ -461,17 +469,17 @@ t.test('an approval refused is not announced', async t => {
 });
 
 /*
- * A decision about a token, a collateral or a market takes effect at once and
- * is one admin's (decision-handlers.ts): nothing announces it, whether it is
- * set on its own or a list that changes it is applied.
+ * A decision about a token or a collateral takes effect at once and is one
+ * admin's (decision-handlers.ts): nothing announces it, whether it is set on
+ * its own or a list that changes it is applied.
  */
-t.test('a decision about a token, a collateral or a market is not announced', async t => {
+t.test('a decision about a token or a collateral is not announced', async t => {
   const registry = await activeRegistryDatabase();
   t.teardown(() => registry.dispose());
   const env = await envWith(registry);
   const { posted } = webhook(t);
 
-  for (const kind of [ TOKEN_POLICIES, DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, INACTIVE_MARKETS ]) {
+  for (const kind of [ TOKEN_POLICIES, DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS ]) {
     const set = invocation();
     const decided = await C3Api.fetch(new Request(`https://api.test.local${kind.path(1, kind.subject)}`, {
       method:  'PATCH',
