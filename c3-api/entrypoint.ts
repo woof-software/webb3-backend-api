@@ -165,10 +165,7 @@ function prepare(env: Env) {
     context,
     quota,
     computations: {
-      ...evm.applyIndexBias(
-        Flags.defaults(flags).ethComputationIndexBias,
-        evm
-      ),
+      ...evm.applyFlags(Flags.defaults(flags), evm),
       ...v2,
       ...comet,
       ...market,
