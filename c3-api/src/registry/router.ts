@@ -181,6 +181,16 @@ const ERROR_STATUS: Record<RegistryErrorCode, ApiErrorCode> = {
 };
 
 /*
+ * A release that reached an environment before its rewards campaign migration
+ * finds their table missing. The remedy is known and is an operator's, so it
+ * is said, rather than answered as an internal error only the logs explain.
+ * Any other table missing is a fault like the rest, and stays a 500.
+ */
+function missingSchema(error: unknown): boolean {
+  return /no such table: rewards_campaign/i.test(String(error));
+}
+
+/*
  * What a failure means to a client, or null for a fault the client is told
  * nothing about. A registry error keeps its own code in `details.code`, under
  * the class of answer in `error.code`.
@@ -210,6 +220,12 @@ function asApiError(error: unknown): ApiError | null {
   // Turnkey, where the administrators' signatures are read: a 503 that wrote nothing, and the log says what it answered
   if (isTurnkeyUnavailable(error)) {
     return new ApiError('UPSTREAM_UNAVAILABLE', `a service the registry depends on did not answer`, undefined, {}, { turnkey: error.message });
+  }
+  if (missingSchema(error)) {
+    return new ApiError(
+      'UPSTREAM_UNAVAILABLE',
+      `the database is missing tables this release needs: apply the D1 migrations to this environment`,
+    );
   }
   return null;
 }
