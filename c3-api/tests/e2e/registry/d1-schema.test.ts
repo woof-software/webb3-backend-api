@@ -60,6 +60,7 @@ const APPLICATION_TABLES = [
   'registry_approvals',
   'sync_runs',
   'sync_run_items',
+  'rewards_campaign_changes',
 ];
 
 const NOT_IMPORTING = { message: /registry version is not importing/ };

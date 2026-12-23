@@ -1016,7 +1016,9 @@ answer, and a database that could not be reached, are a `503`, here as on
 every endpoint ([Errors](#errors)): those are the answers
 worth trying again, but for a move, which may have been made
 all the same: `GET …/versions/{version_id}` lists it if it was, and is
-where to look before sending it again.
+where to look before sending it again. The
+[rewards campaign](#rewards-campaigns) routes are a `503` without the migration
+of their table, too.
 
 Public reads are cacheable and carry `ETag`, `X-Registry-Version` and
 `X-Registry-Checksum`, which a browser can read, and answer `304` to an
@@ -1039,6 +1041,10 @@ carries `X-Registry-Stale` and `Cache-Control: no-store`. An answer given
 before any version was read names none: an unknown path, a method the route
 does not take, the `503`s above, and a version id
 `/registry/v1/versions/{version_id}` does not know.
+
+`GET /registry/v1/campaigns` is the one public read that answers from no
+version: it carries neither of those headers and no `ETag`, and a browser
+keeps it for a minute ([`/registry/v1/campaigns`](#registryv1campaigns)).
 
 A `{chain_id}` is written in decimal without a leading zero — `1`, never
 `01`, `0x1`, `1e0` or `1.0` — in every path that takes one and in the keys of
@@ -1094,6 +1100,9 @@ call everything the one before it may:
 | `reader` | every `GET` under `/registry/v1/admin` |
 | `operator` | besides, `POST …/sync`, `POST …/sync-runs/{sync_run_id}/cancel`, and the overlay writes: `PUT …/networks/{chain_id}/overlay`, `PUT …/markets/{chain_id}/{deployment_key}/overlay` and `PUT …/overlays` |
 | `admin` | besides, `POST …/validate`, `POST …/activate` and `POST …/rollback` |
+
+The writes of a rewards campaign — `POST …/campaigns`, and `PUT` and `DELETE`
+on `…/campaigns/{season}` — are an `admin`'s as well.
 
 `POST …/validate` is not the only way a version validates: an import that is
 not held for review validates its draft by itself once it completes, whoever
@@ -2672,5 +2681,238 @@ source adds reads as a longer list and one more entry.
       { "scope": "1/wbtc", "comet": "0xe85dc543813b8c2cfeaac371517b925a166a9293", "now": null }
     ]
   }
+}
+```
+
+## Rewards campaigns
+
+A rewards campaign is what one market pays in one season. The site shows it as
+a banner on its dates, and again while its rewards can be claimed. An
+administrator schedules it, and every part of it is a number, a date, one of
+three actions or a token of the registry:
+
+- `chainId`, `cometAddress` and `season`, a whole number from 1 to 999, say
+  which campaign it is: a market has at most one in a season.
+- `action` is what it pays for: `supply`, `borrow` or `supply_and_borrow`.
+- `rewardToken` is what it pays in: any token the active version held on the
+  market's chain when the campaign was written, with its `symbol` and
+  `decimals` as that version had them.
+- `budget` is what this market pays over the season, in tokens, as a decimal
+  string.
+- `startsAt` and `endsAt` are the campaign's own dates.
+- `claimStartsAt` and `claimEndsAt` are when its rewards can be claimed, both
+  `null` until that is known.
+
+Its `stage` at an instant is what the site shows of it then. Each window
+includes its start and excludes its end:
+
+| `stage` | From | Until | Shown |
+|---|---|---|---|
+| `scheduled` | | `startsAt` | no |
+| `live` | `startsAt` | `endsAt` | yes, with these dates |
+| `awaiting_claim` | `endsAt` | `claimStartsAt`, or for as long as there is no claim window | no |
+| `claim` | `claimStartsAt` | `claimEndsAt` | yes, with these dates |
+| `ended` | `claimEndsAt` | | no |
+
+A campaign belongs to a market — a chain id and the Comet's address — and not
+to a registry version. So it takes effect as soon as it is written, needs
+nobody's approval and is not announced, and it outlives every activation: one
+whose market a later version drops is kept, and still answered.
+
+Every instant is written in UTC, as `2027-01-05T00:00:00.000Z`. A request may
+leave the milliseconds out.
+
+## `/registry/v1/campaigns`
+### description:
+
+Every campaign the site shows now, of every market: the `live` ones and those
+in `claim`, each with `startsAt` and `endsAt` of the stage it is in. A campaign
+that has not started is not among them. They are in the order a market's
+banners stand in: the one whose dates end first, then by season.
+
+```json
+{
+  "campaigns": [
+    {
+      "chainId": 1,
+      "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3",
+      "season": 1,
+      "stage": "claim",
+      "action": "supply_and_borrow",
+      "rewardToken": { "address": "0xc00e94cb662c3520282e6f5717214004a7f26888", "symbol": "COMP", "decimals": 18 },
+      "budget": { "amount": "9900", "usd": "93258.51" },
+      "startsAt": "2027-04-06T00:00:00.000Z",
+      "endsAt": "2027-05-06T00:00:00.000Z"
+    },
+    {
+      "chainId": 1,
+      "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3",
+      "season": 2,
+      "stage": "live",
+      "action": "supply",
+      "rewardToken": { "address": "0xc00e94cb662c3520282e6f5717214004a7f26888", "symbol": "COMP", "decimals": 18 },
+      "budget": { "amount": "12000", "usd": "113040.62" },
+      "startsAt": "2027-04-06T00:00:00.000Z",
+      "endsAt": "2027-07-05T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+`budget.usd` is the budget at the reward token's price now, in USD to the
+cent. The price is the one Merkl lists the token at
+(`https://api.merkl.xyz/v4/tokens?chainId=1&address=0x…`), read for each
+answer. `usd` is `null` where Merkl does not list the token on that chain, has
+no price for it from the last 24 hours, or does not answer within two seconds;
+the campaign is answered all the same, and the log says why, as
+`reward token price not read`.
+
+The answer carries `Cache-Control: public, max-age=60`, so a campaign appears
+within a minute of its start. It needs no active version, and with nothing to
+show it is `{ "campaigns": [] }`. While the database cannot be reached it is
+`503 UPSTREAM_UNAVAILABLE`: the API keeps no copy of the campaigns to answer
+from.
+
+## `POST /registry/v1/admin/campaigns`
+### description:
+
+Creates a campaign. It needs an `admin`'s token, whose requests that create,
+change or delete campaigns are counted together, apart from its other commands.
+The body says which campaign it is and states the whole of it, and every member
+is required:
+
+```json
+{
+  "chainId": 1,
+  "cometAddress": "0xc3d688B66703497DAA19211EEdff47f25384cdc3",
+  "season": 1,
+  "action": "supply_and_borrow",
+  "rewardTokenAddress": "0xc00e94Cb662C3520282E6f5717214004A7f26888",
+  "budget": "9900",
+  "startsAt": "2027-01-05T00:00:00Z",
+  "endsAt": "2027-04-05T00:00:00Z",
+  "claimStartsAt": null,
+  "claimEndsAt": null,
+  "reason": "Season 1 on Ethereum USDC"
+}
+```
+
+- `chainId` and `season` are numbers, and an address is in any case.
+- `budget` is above zero, with at most 18 digits before the point and as many
+  after it as the token has decimals.
+- `startsAt` is before `endsAt`. The claim window has both its ends or neither,
+  and opens no earlier than `endsAt`; one that is not known yet can be set
+  later, with the `PUT` below.
+- `reason` is kept with the change, beside the name of the token that made it.
+
+It answers `201` with the campaign as it is stored, and its stage now:
+
+```json
+{
+  "chainId": 1,
+  "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3",
+  "season": 1,
+  "action": "supply_and_borrow",
+  "rewardToken": { "address": "0xc00e94cb662c3520282e6f5717214004a7f26888", "symbol": "COMP", "decimals": 18 },
+  "budget": "9900",
+  "startsAt": "2027-01-05T00:00:00.000Z",
+  "endsAt": "2027-04-05T00:00:00.000Z",
+  "claimStartsAt": null,
+  "claimEndsAt": null,
+  "stage": "scheduled",
+  "updatedAt": "2026-12-28T10:02:11.418Z",
+  "updatedBy": "alice"
+}
+```
+
+A refusal writes nothing:
+
+| Answer | When |
+|---|---|
+| `400` | the body is malformed; `details.problems` lists what is wrong with the campaign |
+| `404` | the active version does not hold that market |
+| `409`, `CAMPAIGN_EXISTS` | the market already has a campaign in that season; a request sent again is answered this too, once the first one has created the campaign |
+| `409`, `CAMPAIGN_LIMIT_EXCEEDED` | the market would show more than three campaigns at once, which is what its row of banners holds |
+| `422`, `CAMPAIGN_TOKEN_UNKNOWN` | the active version holds no such token on that chain |
+| `503`, `REGISTRY_NOT_ACTIVE` | no version is active |
+
+```sh
+$ curl --disable -X POST 'localhost:8787/registry/v1/admin/campaigns' \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"chainId": 1, "cometAddress": "0xc3d688B66703497DAA19211EEdff47f25384cdc3", "season": 1, "action": "supply_and_borrow", "rewardTokenAddress": "0xc00e94Cb662C3520282E6f5717214004A7f26888", "budget": "9900", "startsAt": "2027-01-05T00:00:00Z", "endsAt": "2027-04-05T00:00:00Z", "claimStartsAt": null, "claimEndsAt": null, "reason": "Season 1 on Ethereum USDC"}'
+```
+
+## `PUT /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/campaigns/{season}`
+### description:
+
+Changes the campaign of that season on that market, such as to set its claim
+window. It needs an `admin`'s token. The path says which campaign it is, and
+the body is otherwise the one `POST` takes: it states the campaign whole, and
+takes the place of all that was there.
+
+```json
+{
+  "action": "supply_and_borrow",
+  "rewardTokenAddress": "0xc00e94Cb662C3520282E6f5717214004A7f26888",
+  "budget": "9900",
+  "startsAt": "2027-01-05T00:00:00Z",
+  "endsAt": "2027-04-05T00:00:00Z",
+  "claimStartsAt": "2027-04-06T00:00:00Z",
+  "claimEndsAt": "2027-05-06T00:00:00Z",
+  "reason": "The claim window of season 1 is known"
+}
+```
+
+It answers `200` with the campaign as `POST` does, and `"changed": true` beside
+it. The same campaign sent again answers `"changed": false` and writes nothing,
+so a request whose answer was lost can be sent again. After someone else
+changed the campaign it takes their change back: read it with `GET` on the same
+path first.
+
+It creates no campaign: where the market has none in that season, or it was
+deleted, the answer is `404`. A body, a market or a token that `POST` refuses,
+and a fourth campaign shown at once, are refused as they are there.
+
+## `DELETE /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/campaigns/{season}`
+### description:
+
+Deletes the campaign, which the site stops showing within a minute; its history
+is kept, and goes on if a campaign of that season is created again. It needs an
+`admin`'s token. The body is exactly `{ "reason": "…" }`, and the market need
+not be one the active version holds. Where there is no campaign, it answers
+`changed: false`:
+
+```json
+{ "chainId": 1, "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3", "season": 1, "changed": true }
+```
+
+## `GET /registry/v1/admin/campaigns`
+### description:
+
+Every campaign, past and future, of every market, by `startsAt`, newest first,
+each as `POST` answers it. `stage` is the campaign's at `at`, which is now
+unless the request names another instant: with `?at=2027-04-06T00:00:00Z`, the
+campaigns that are `live` or in `claim` are what the site shows then.
+
+```json
+{ "at": "2027-04-06T00:00:00.000Z", "campaigns": [ { "chainId": 1, "…": "…", "stage": "claim", "updatedAt": "…", "updatedBy": "alice" } ] }
+```
+
+## `GET /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/campaigns/{season}`
+### description:
+
+One campaign, as the list answers it, and the changes that led to it, at most
+100, newest first. A change's `kind` is `create`, `update` or `delete`, and its
+`campaign` is the campaign after it. Once the campaign is deleted, `campaign` is
+`null` and its changes are still answered; a season that never had one is
+`404`.
+
+```json
+{
+  "campaign": null,
+  "changes": [
+    { "kind": "delete", "campaign": null, "actor": "bob", "reason": "Season 1 was called off", "createdAt": "2027-01-02T09:00:00.000Z" },
+    { "kind": "create", "campaign": { "chainId": 1, "…": "…" }, "actor": "alice", "reason": "Season 1 on Ethereum USDC", "createdAt": "2026-12-28T10:02:11.418Z" }
+  ]
 }
 ```

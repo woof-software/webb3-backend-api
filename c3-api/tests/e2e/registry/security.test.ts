@@ -310,6 +310,13 @@ t.test('a request over plain http to another host spends nothing of its address\
  */
 const UNKNOWN = '00000000-0000-4000-8000-000000000000';
 
+/*
+ * The routes of a rewards campaign: reading one, and the list of them, is a
+ * reader's; creating, changing or deleting one changes what the site shows,
+ * and is an admin's. A command is refused for its empty body.
+ */
+const CAMPAIGN = `/registry/v1/admin/networks/1/markets/0x${'1'.repeat(40)}/campaigns/1`;
+
 const ROUTE_TABLE: Array<{ method: string, path: string, body?: unknown, role: Role }> = [
   { method: 'POST', path: '/registry/v1/admin/sync',                                         body: { markets: 0 },                  role: 'operator' },
   { method: 'GET',  path: `/registry/v1/admin/sync-runs/${UNKNOWN}`,                                                                role: 'reader' },
@@ -330,6 +337,11 @@ const ROUTE_TABLE: Array<{ method: string, path: string, body?: unknown, role: R
   { method: 'GET',  path: `/registry/v1/admin/versions/${UNKNOWN}/markets/1/usdc/overlay`,                                          role: 'reader' },
   { method: 'PUT',  path: `/registry/v1/admin/versions/${UNKNOWN}/overlays`,                 body: { reason: 'x' },                 role: 'operator' },
   { method: 'GET',  path: `/registry/v1/admin/versions/${UNKNOWN}/overlays`,                                                        role: 'reader' },
+  { method: 'GET',    path: '/registry/v1/admin/campaigns',                                                                         role: 'reader' },
+  { method: 'POST',   path: '/registry/v1/admin/campaigns',                                  body: {},                              role: 'admin' },
+  { method: 'GET',    path: CAMPAIGN,                                                                                               role: 'reader' },
+  { method: 'PUT',    path: CAMPAIGN,                                                        body: {},                              role: 'admin' },
+  { method: 'DELETE', path: CAMPAIGN,                                                        body: {},                              role: 'admin' },
 ];
 
 // a route the router takes and the table leaves out would go untested, so the table is held to the router

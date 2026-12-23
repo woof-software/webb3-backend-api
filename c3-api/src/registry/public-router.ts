@@ -1,5 +1,6 @@
 import { methodNotAllowed } from '../http/errors.js';
 
+import { getShownCampaigns } from './campaign-handlers.js';
 import {
   RegistryContext,
   getActive,
@@ -20,6 +21,7 @@ const ROUTES = [
   { pattern: /^\/registry\/v1\/networks\/([^/]+)\/markets$/,                 handler: 'markets' },
   { pattern: /^\/registry\/v1\/networks\/([^/]+)\/markets\/([^/]+)$/,        handler: 'market' },
   { pattern: /^\/registry\/v1\/versions\/([^/]+)$/,                          handler: 'version' },
+  { pattern: /^\/registry\/v1\/campaigns$/,                                  handler: 'campaigns' },
 ] as const;
 
 async function routePublic(
@@ -39,11 +41,12 @@ async function routePublic(
 
   const [ , first, second ] = route.match!;
   switch (route.handler) {
-    case 'active':   return getActive(request, context, maxAge);
-    case 'networks': return getNetworks(request, context, maxAge);
-    case 'markets':  return getMarkets(request, context, first!, maxAge);
-    case 'market':   return getMarket(request, context, first!, second!, maxAge);
-    case 'version':  return getVersion(request, context, first!, maxAge);
+    case 'active':    return getActive(request, context, maxAge);
+    case 'networks':  return getNetworks(request, context, maxAge);
+    case 'markets':   return getMarkets(request, context, first!, maxAge);
+    case 'market':    return getMarket(request, context, first!, second!, maxAge);
+    case 'version':   return getVersion(request, context, first!, maxAge);
+    case 'campaigns': return getShownCampaigns(context);
   }
 }
 

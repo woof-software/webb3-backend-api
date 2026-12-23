@@ -2130,6 +2130,105 @@ activation, signed by both administrators, switches another version on. To go
 further back, roll back again from the version you restored: the newest
 `activate` onto it names the step before.
 
+## Scheduling a rewards campaign
+
+A rewards campaign is what one market pays in one season. The site shows it as
+a banner from `startsAt` until `endsAt`, and again from `claimStartsAt` until
+`claimEndsAt`, while its rewards can be claimed. Nobody has to do anything on
+those days. The dates are in UTC, and an end is no part of its window: a
+campaign whose `endsAt` is `2027-04-05T00:00:00Z` has 4 April as its last day.
+
+It is one admin's decision: it needs nobody's signature, takes effect as soon
+as it is made, and stays when another version is switched on. The version that
+is on has to hold the market and the reward token: take the market's Comet and
+the token's address from `GET /registry/v1/networks/<chain>/markets`.
+
+```sh
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/campaigns" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"chainId": 1, "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3", "season": 1, "action": "supply_and_borrow", "rewardTokenAddress": "0xc00e94Cb662C3520282E6f5717214004A7f26888", "budget": "9900", "startsAt": "2027-01-05T00:00:00Z", "endsAt": "2027-04-05T00:00:00Z", "claimStartsAt": null, "claimEndsAt": null, "reason": "Season 1 on Ethereum USDC"}' | jq
+```
+
+Postman, for a worker on your own machine:
+
+```http
+POST {{API}}/registry/v1/admin/campaigns
+Authorization: Bearer {{TOKEN}}
+Content-Type: application/json
+
+{"chainId": 1, "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3", "season": 1, "action": "supply_and_borrow", "rewardTokenAddress": "0xc00e94Cb662C3520282E6f5717214004A7f26888", "budget": "9900", "startsAt": "2027-01-05T00:00:00Z", "endsAt": "2027-04-05T00:00:00Z", "claimStartsAt": null, "claimEndsAt": null, "reason": "Season 1 on Ethereum USDC"}
+```
+
+A market has one campaign in a season. `action` is `supply`, `borrow` or
+`supply_and_borrow`. `budget` is what this market pays over the season, in
+tokens; the site shows it in USD, at the token's price when it is read.
+
+**You should see** the campaign, with `"stage": "scheduled"` if it has not
+started. If the answer was lost, send the request again: `CAMPAIGN_EXISTS` in
+`details.code` then says that the season has its campaign, which the `GET`
+below reads.
+
+To change a campaign, or to set its claim window once that is known, send all
+of it again, to its own path, which names the chain, the market's Comet and the
+season in place of the body:
+
+```sh
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/networks/1/markets/0xc3d688b66703497daa19211eedff47f25384cdc3/campaigns/1" -H "Authorization: Bearer $TOKEN" | jq
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PUT "$API/registry/v1/admin/networks/1/markets/0xc3d688b66703497daa19211eedff47f25384cdc3/campaigns/1" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"action": "supply_and_borrow", "rewardTokenAddress": "0xc00e94Cb662C3520282E6f5717214004A7f26888", "budget": "9900", "startsAt": "2027-01-05T00:00:00Z", "endsAt": "2027-04-05T00:00:00Z", "claimStartsAt": "2027-04-06T00:00:00Z", "claimEndsAt": "2027-05-06T00:00:00Z", "reason": "The claim window of season 1 is known"}' | jq
+```
+
+Postman, for a worker on your own machine:
+
+```http
+GET {{API}}/registry/v1/admin/networks/1/markets/0xc3d688b66703497daa19211eedff47f25384cdc3/campaigns/1
+Authorization: Bearer {{TOKEN}}
+```
+
+```http
+PUT {{API}}/registry/v1/admin/networks/1/markets/0xc3d688b66703497daa19211eedff47f25384cdc3/campaigns/1
+Authorization: Bearer {{TOKEN}}
+Content-Type: application/json
+
+{"action": "supply_and_borrow", "rewardTokenAddress": "0xc00e94Cb662C3520282E6f5717214004A7f26888", "budget": "9900", "startsAt": "2027-01-05T00:00:00Z", "endsAt": "2027-04-05T00:00:00Z", "claimStartsAt": "2027-04-06T00:00:00Z", "claimEndsAt": "2027-05-06T00:00:00Z", "reason": "The claim window of season 1 is known"}
+```
+
+The `GET` comes first because the `PUT` takes the place of the whole campaign:
+someone may have changed it since you last looked, and the request would take
+that back. It also lists who made each change, when and why, newest first.
+**You should see** `"changed": true` from the `PUT`. Sending it again answers
+`"changed": false` and changes nothing.
+
+To see what the site will show at an instant, ask for the campaigns at it; to
+take a campaign off the site, delete it:
+
+```sh
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/campaigns?at=2027-04-06T00:00:00Z" -H "Authorization: Bearer $TOKEN" \
+  | jq '.campaigns[] | select(.stage == "live" or .stage == "claim")'
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X DELETE "$API/registry/v1/admin/networks/1/markets/0xc3d688b66703497daa19211eedff47f25384cdc3/campaigns/1" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"reason": "Season 1 was called off"}' | jq
+```
+
+Postman, for a worker on your own machine:
+
+```http
+GET {{API}}/registry/v1/admin/campaigns?at=2027-04-06T00:00:00Z
+Authorization: Bearer {{TOKEN}}
+```
+
+```http
+DELETE {{API}}/registry/v1/admin/networks/1/markets/0xc3d688b66703497daa19211eedff47f25384cdc3/campaigns/1
+Authorization: Bearer {{TOKEN}}
+Content-Type: application/json
+
+{"reason": "Season 1 was called off"}
+```
+
+A browser keeps the campaigns shown for a minute, so the site follows a change
+that much later.
+
 ## Keeping an eye on it
 
 One request tells you whether the registry is well:
@@ -2258,6 +2357,14 @@ end:
 | `413` | The request body is larger than the route takes | Send less: a directory of overlays in several requests |
 | `429`, "too many administrative requests from this address" | More than 60 administrative requests in a minute from your address — over IPv6, from your /64 — whatever they were: every request under `/registry/v1/admin/` that comes over `https`, or over `http` to a worker on your own machine, is counted by address before its token is checked, a wrong token or a path no route takes included, and the right token is refused too once the address has spent its budget. The count is approximate ([API.md](./API.md#registry-v1)): a fast burst can get about twice the budget through before the first `429`, and until the counts settle a `401` can still follow a `429` | Wait the seconds its `Retry-After` names — a minute at most — from the first `429`, whatever is answered after it. A script in a loop, or a monitor sharing your address, is what spends it |
 | `429`, "too many … requests with this token" | More than 30 administrative requests in a minute with your token, counted per family of routes. Reads count too, and every read shares one budget, while each kind of command has its own; anyone using your token spends it with you. The count is approximate, as the address's is | Wait the seconds its `Retry-After` names. A monitor polls with a `monitor` token of its own, which spends nothing of yours |
+| `400` scheduling a campaign, "the campaign is invalid" | `details.problems` names what is wrong with it; nothing was written | Correct it, and send the campaign again |
+| `404` scheduling a campaign, or `422` with `details.code` `CAMPAIGN_TOKEN_UNKNOWN` | The version that is on does not hold that chain or that market, or, for the `422`, that token on that chain | Check the addresses as [Scheduling a rewards campaign](#scheduling-a-rewards-campaign) says; a market or a token only a newer draft holds can have a campaign once that draft is switched on |
+| `409` scheduling a campaign, `details.code` `CAMPAIGN_EXISTS` | The market already has a campaign in that season, which may be this one, if the request was sent before; nothing was written | Read that campaign. If it is another, change it, or give the new one a season of its own |
+| `404` changing a campaign, "season … has no campaign on …" | The market has no campaign in that season: none was created, or it was deleted | Check the chain, the market and the season against `GET /registry/v1/admin/campaigns`; the `POST` of [Scheduling a rewards campaign](#scheduling-a-rewards-campaign) creates one |
+| `409` scheduling a campaign, `details.code` `CAMPAIGN_LIMIT_EXCEEDED` | The market would show more than three campaigns at once; nothing was written. `details.at` is the first instant it would, and `details.seasons` the campaigns shown then | Change the dates, or delete a campaign the market does not need |
+| `503` "the database is missing tables this release needs", from a campaign route | The worker was deployed before migration `0014` | Apply the migrations to this environment (`npm run d1:migrate:<env>`) |
+| `404` "no registry route matches …/campaigns" | The Worker at that address was deployed before rewards campaigns | Deploy the release with rewards campaigns first |
+| A campaign of `/registry/v1/campaigns` has `"usd": null` in its `budget`, and the log has the warning `reward token price not read` | Merkl gave no price for the reward token, for the reason the line names; the site shows the budget in tokens alone. Each isolate logs it once a minute for a token | Nothing, if Merkl did not answer: the next answer asks it again. A token Merkl does not list on that chain stays without a price |
 | `422`, `details.code` `OVERLAY_FEED_UNREADABLE`, writing an overlay | A feed the overlay names does not answer its decimals on that chain: it reverts, or nothing is deployed at that address there — most often a feed of another chain | Check the address against the chain's feed; a `503` instead is the node provider not answering, and worth trying again |
 | `409` writing overlays, "… registry version cannot be changed" or "is no longer importing" | The draft is no longer open: it was validated, switched on, or replaced by a newer attempt of its commit (`GET /registry/v1/admin/versions/<id>` says which) | Look for the newest open draft first (`GET /registry/v1/admin/versions?status=importing`) and continue there; start a new attempt (step 1 with `forceNewAttempt`) only if there is none |
 | `409` on validate, "the import … is still running" | The import has not finished | Send step 1 again until it completes |

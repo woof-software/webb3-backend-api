@@ -99,6 +99,9 @@ version serves. `0005` to `0010` are left to work merged later, which an
 environment applies after `0013`:
 `wrangler d1 migrations apply` applies every file not applied yet, by name.
 
+`0014` stores the rewards campaigns an administrator schedules, as the changes
+made to them ([Rewards Campaigns](#rewards-campaigns)).
+
 Apply migrations to the local Miniflare database under `.wrangler/state`:
 
 ```sh
@@ -371,7 +374,9 @@ nothing cached, every route answers `503 UPSTREAM_UNAVAILABLE`. A D1 that
 answers "no version is active" is an answer, not an outage: it is served as
 `503 REGISTRY_NOT_ACTIVE`, never from the cache; and a D1 that answers with a
 fault, such as a table a migration has not created yet, is a `500`, never
-masked by the cache.
+masked by the cache. The rewards campaign routes are the one exception, for
+their own table: without migration `0014` they answer
+`503 UPSTREAM_UNAVAILABLE`, naming the migrations to apply.
 
 An operator changes what the API serves by importing, reviewing and
 validating a version, and activating it once both administrators have signed
@@ -533,6 +538,32 @@ curl --disable -X POST .../registry/v1/admin/versions/$VERSION/validate ...
 A new attempt at the same commit inherits what was reviewed for the attempts
 before it, so a candidate that ended invalid does not mean reviewing it all
 again.
+
+# Rewards Campaigns
+
+An administrator schedules the campaigns the site shows as banners: what a
+market pays in one season, in which token, and when. `GET /registry/v1/campaigns`
+answers the ones shown now, each while it runs and again while its rewards can
+be claimed, and `src/registry/campaigns.ts` says when that is. A campaign that
+has not started is told to nobody without an admin token.
+
+A campaign belongs to a market — a chain id and the Comet's address — and not
+to a registry version, so it takes effect as soon as it is written and survives
+every activation. The active version is asked only whether it holds the market
+and the reward token of a campaign being written. Migration `0014` keeps one
+table, of changes: each states a campaign whole or deletes it, with who made it
+and why, and is never edited. The campaigns in force are a view of it, the
+newest change of each market and season, so there is no second table to keep in
+step. Its triggers also refuse a write that would have a market show more than
+three campaigns at once, which is what its row of banners holds.
+
+The one thing that comes from outside is the reward token's price, which puts a
+budget in USD. It is read for each answer from Merkl's public token list, which
+needs no key. A budget without a price is answered alone: nothing Merkl does
+fails the route, or delays it by more than two seconds.
+
+The routes are in [API.md](./API.md#rewards-campaigns), and the steps in the
+runbook ([Scheduling a rewards campaign](./REGISTRY_RUNBOOK.md#scheduling-a-rewards-campaign)).
 
 # Testing
 

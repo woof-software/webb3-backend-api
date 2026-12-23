@@ -18,6 +18,8 @@ import {
   replaceNetworkOverlay,
   replaceOverlays,
 } from './admin.js';
+import { campaignKeyOf, deleteCampaign, getCampaign, getCampaigns, postCampaign, putCampaign } from './campaign-handlers.js';
+import { KEY_MEMBERS, TERM_MEMBERS, campaignTermsOf, newCampaignOf } from './campaigns.js';
 import {
   AdminContext,
   RegistryContext,
@@ -104,6 +106,16 @@ const ROUTES = [
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/markets\/([^/]+)\/([^/]+)\/overlay$/, method: 'GET',  handler: 'readMarketOverlay',  family: 'read',     role: 'reader' },
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/overlays$/,                            method: 'PUT',  handler: 'overlays',           family: 'overlay',  role: 'operator' },
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/overlays$/,                            method: 'GET',  handler: 'readOverlays',       family: 'read',     role: 'reader' },
+  /*
+   * A rewards campaign is shown on the site as soon as its dates say, so
+   * scheduling or deleting one is an admin's; the writes have a rate budget
+   * of their own.
+   */
+  { pattern: /^\/registry\/v1\/admin\/campaigns$/,                                              method: 'GET',    handler: 'campaigns',      family: 'read',     role: 'reader' },
+  { pattern: /^\/registry\/v1\/admin\/campaigns$/,                                              method: 'POST',   handler: 'postCampaign',   family: 'campaign', role: 'admin' },
+  { pattern: /^\/registry\/v1\/admin\/networks\/([^/]+)\/markets\/([^/]+)\/campaigns\/([^/]+)$/, method: 'GET',    handler: 'campaign',       family: 'read',     role: 'reader' },
+  { pattern: /^\/registry\/v1\/admin\/networks\/([^/]+)\/markets\/([^/]+)\/campaigns\/([^/]+)$/, method: 'PUT',    handler: 'putCampaign',    family: 'campaign', role: 'admin' },
+  { pattern: /^\/registry\/v1\/admin\/networks\/([^/]+)\/markets\/([^/]+)\/campaigns\/([^/]+)$/, method: 'DELETE', handler: 'deleteCampaign', family: 'campaign', role: 'admin' },
 ] as const;
 
 const MAX_REASON = 1000;
@@ -586,6 +598,20 @@ async function routeAdmin(
       }, feedReader(env), creationReader(env)));
     case 'overlays':
       return jsonResponse(await replaceOverlays(admin.db, overlayDocuments(body, versionId!, admin.actor), feedReader(env), creationReader(env)));
+    case 'campaigns':
+      return await getCampaigns(context, new URL(request.url).searchParams);
+    case 'postCampaign':
+      requireExactKeys(body, [ ...KEY_MEMBERS, ...TERM_MEMBERS, 'reason' ]);
+      return await postCampaign(admin, newCampaignOf(body), requireReason(body));
+    // the captures of one campaign's route are a chain id, a Comet's address and a season
+    case 'campaign':
+      return await getCampaign(context, campaignKeyOf(versionId!, second!, third!));
+    case 'putCampaign':
+      requireExactKeys(body, [ ...TERM_MEMBERS, 'reason' ]);
+      return await putCampaign(admin, campaignKeyOf(versionId!, second!, third!), campaignTermsOf(body), requireReason(body));
+    case 'deleteCampaign':
+      requireExactKeys(body, [ 'reason' ]);
+      return await deleteCampaign(admin, campaignKeyOf(versionId!, second!, third!), requireReason(body));
   }
 }
 
